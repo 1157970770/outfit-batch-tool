@@ -2957,6 +2957,8 @@
       ...(waitingCount ? [`等待中 ${waitingCount}`] : []),
       `${num(group.job_count)} 个任务`];
     if (App.state.user && App.state.user.role === 'admin' && group.owner && !isOwnerGroup) parts.unshift(`账户 ${group.owner}`);
+    // 组里有几轮是勾选重跑：同一条模板会因此出现两次、条数比清单多，卡片先说清楚。
+    if (num(group.rerun_runs)) parts.push(`含重跑 ${num(group.rerun_runs)} 轮`);
     titleWrap.append(el('small', null, `${parts.join(' · ')} · ${fmtTime(group.first_at)} → ${fmtTime(group.last_at)}`));
     const side = el('div', 'history-group-side');
     // 标题里已有失败数，右侧只保留需要一眼看到的动态徽标。
@@ -3032,7 +3034,9 @@
     const strip = el('div', 'history-runs');
     strip.append(el('b', 'history-runs-title', `本批次共 ${runs.length} 批生产`));
     runs.forEach((run, index) => {
-      const line = el('div', 'history-run');      const head = el('div', 'history-run-head');
+      const isRerun = txt(run.kind) === 'rerun';
+      const line = el('div', `history-run${isRerun ? ' is-rerun' : ''}`);
+      const head = el('div', 'history-run-head');
       head.append(el('b', null, `第 ${num(run.no)} 批`));
       const meta = [`${num(run.count)} 条`];
       if (num(run.success)) meta.push(`成功 ${num(run.success)}`);
@@ -3040,8 +3044,8 @@
       if (num(run.started_at)) meta.push(fmtTime(run.started_at));
       head.append(el('small', null, meta.join(' · ')));
       // 重跑轮（批次页勾选模板直接再提交）：与正常生产分开标，免得看着像重复提交
-      if (txt(run.kind) === 'rerun') {
-        const badge = el('span', 'history-run-badge', '重跑');
+      if (isRerun) {
+        const badge = el('span', 'history-run-badge history-rerun-badge', '重跑');
         badge.title = '这一轮是勾选模板后直接重跑的：同一条模板可能已经出过片，是二次提交';
         head.append(badge);
       }
@@ -3163,14 +3167,36 @@
       nameCell.append(uid);
     }
     // 「第几批 20 条」：按批次分组时后端给出 run_nos / run_total；重试过的条目会列出全部轮次。
+    // 勾选重跑出来的条目单独标「重跑」：它是同一条模板的再次提交，不是新的清单条目，
+    // 历史里同一条模板会出现两次，标清楚才不会被当成「重复计数」。
     const runNos = Array.isArray(item.run_nos) ? item.run_nos.filter(no => num(no)) : [];
+    const isRerun = txt(item.run_kind) === 'rerun';
+    const rerunNos = Array.isArray(item.rerun_nos)
+      ? item.rerun_nos.filter(no => num(no)) : [];
     if (runNos.length && num(item.run_total)) {
-      const tag = el('span', 'history-run-tag',
-        runNos.length === 1
+      const label = isRerun
+        ? `重跑 · 第 ${num(item.run_no) || runNos[0]}/${num(item.run_total)} 批`
+        : runNos.length === 1
           ? `第 ${runNos[0]}/${num(item.run_total)} 批`
-          : `第 ${runNos.join('、')} 批 · 共 ${num(item.run_total)} 批`);
-      tag.title = '这一条是在第几批（每批 N 条）生产出来的';
+          : `第 ${runNos.join('、')} 批 · 共 ${num(item.run_total)} 批`;
+      const tag = el('span', `history-run-tag${isRerun ? ' is-rerun' : ''}`, label);
+      tag.title = isRerun
+        ? `这一条是勾选模板后直接重跑的（第 ${num(item.run_no) || runNos[0]} 批，整批共 ${num(item.run_total)} 批）`
+        : '这一条是在第几批（每批 N 条）生产出来的';
       nameCell.append(tag);
+    }
+    if (isRerun) {
+      const badge = el('span', 'history-run-badge history-rerun-badge', '重跑');
+      badge.title = num(item.rerun_of)
+        ? `这条模板首次出现在第 ${num(item.rerun_of)} 批，这一条是之后的再次提交（会二次计费）`
+        : '这条模板之前已经生产过，这一条是再次提交（会二次计费）';
+      nameCell.append(badge);
+    } else if (rerunNos.length) {
+      // 正常轮次，但这条模板后来被重跑过：让人知道后面还有一份更新的成片。
+      const badge = el('span', 'history-run-badge history-rerun-badge is-soft',
+        `已被重跑 ×${rerunNos.length}`);
+      badge.title = `这条模板后来在第 ${rerunNos.join('、')} 批被重跑过，那几轮各有一份成片`;
+      nameCell.append(badge);
     }
     // 12 位任务 ID 不常驻占宽：管理员要看归属与时间，ID 收进悬停提示。
     nameCell.title = `任务 ${txt(item.job_id)}${txt(item.batch_no) ? ` · ${txt(item.batch_no)}` : ''}`;

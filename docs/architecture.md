@@ -337,7 +337,7 @@ archive/<款号>/<批次号>__<batch_id>/
 | GET/POST | `/api/batches/<id>[/...]` | 登录（限本人） | 详情、image、images（增删细节图）、candidates、selection（草稿清单）、lock、produce、retry-failed、rerun（勾选模板重跑）、close |
 | GET | `/api/batches/<id>/files.zip[?probe=1]` | 登录（限本人） | 整批打包下载，**仅大批量且非试跑的批次**；按 runs 收集每一轮成功视频，**不去重**（同一模板正常生产 + 勾选重跑的两版都给）。重跑版只有在该模板更早轮次已出过片时才加 `CP-` 前缀（重跑多次依次 `-2`/`-3`）；重跑里第一次补生产的条目用原名。`?probe=1` 只回 `{count,batch_no,download_url}` 不落盘，供前端先确认再触发原生下载 |
 | GET | `/api/batches/<id>/archive.zip[?probe=1]` | 登录（限本人） | 批次永久档案（款号/提示词/提示词历史/全部参考图/每轮快照/校验和）；`?probe=1` 只回 `{count,ready,size_bytes,batch_no,download_url}`，真实下载时补档并同步打包，发完删除临时 zip |
-| GET | `/api/history/groups[/<key>]` | 登录 | 历史分组 / 组内条目；`group_by=batch\|owner\|day`，`lane=small\|big` 按通道过滤；明细带 `scope` 保证与列表同口径，每条带 `record_id`（视频唯一 ID） |
+| GET | `/api/history/groups[/<key>]` | 登录 | 历史分组 / 组内条目；`group_by=batch\|owner\|day`，`lane=small\|big` 按通道过滤；明细带 `scope` 保证与列表同口径，每条带 `record_id`（视频唯一 ID）、`run_no/run_nos/run_total`（第几批）与 `run_kind/rerun_nos/rerun_of`（这一轮是正常生产还是勾选重跑、这条模板最早出现在第几批）；分组卡片带 `rerun_runs`（组内含几轮重跑） |
 | GET | `/api/style-usage?top=` | 登录 | 款号已用模板账本（防重标记） |
 | GET | `/api/imagegen/tasks` | 登录（限本人；admin `?scope=all`） | 生图任务列表，`limit` 默认 40 |
 | POST | `/api/imagegen/tasks` | 登录 | 建生图任务（`prompt/model/size/quality/count/upload_ids[]`） |

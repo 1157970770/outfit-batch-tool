@@ -410,6 +410,12 @@
   border-radius:999px;font-size:10.5px;line-height:17px;color:var(--muted);background:var(--bg);white-space:nowrap}
 .history-run-badge{display:inline-block;margin-top:3px;padding:0 6px;border-radius:999px;font-size:10.5px;
   line-height:17px;color:#8a5a00;background:#fff4d6;border:1px solid #f0d28a}
+/* 重跑：用蓝调与「提示词已改」的琥珀色区分。重跑行说的是「同一条模板又提交了一次」，
+   不是新的清单条目，所以标签要长得和正常轮次不一样。 */
+.history-run-tag.is-rerun{color:#1d4ed8;border-color:#bfd4ff;background:#eef4ff}
+.history-rerun-badge{color:#1d4ed8;background:#e8f0ff;border:1px solid #c2d6ff}
+.history-rerun-badge.is-soft{color:var(--muted);background:var(--bg);border-color:var(--line)}
+.history-run.is-rerun{border-left:3px solid #93b4ff;padding-left:8px}
 .history-runs{margin:0 0 12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
 .history-runs-title{display:block;font-size:12px;margin-bottom:6px}
 .history-run{padding:6px 0;border-top:1px dashed var(--line)}

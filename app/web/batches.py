@@ -1789,6 +1789,12 @@ class BatchManager:
                 is_ungrouped = key == UNGROUPED_KEY or is_owner_group or is_day_group
                 batch = None if is_ungrouped else self.batches.get(key)
                 batch_no = str((batch or {}).get("batch_no") or "")
+                # 这一组里有几轮是「勾选重跑」：卡片上标出来，否则同一条模板出现两次、
+                # 条数比清单多，看着像重复计数。
+                rerun_runs = 0
+                if batch:
+                    rerun_runs = sum(1 for view in self.run_views(batch)
+                                     if str(view.get("kind") or "") == "rerun")
                 # 管理员看全部时，分组卡片要能看出这批是谁跑的；多人混在一起就标"多人"。
                 owners = {name for name in slot.get("owners", set()) if name}
                 owner_label = next(iter(owners)) if len(owners) == 1 else ("多人" if owners else "")
@@ -1807,6 +1813,8 @@ class BatchManager:
                     "job_count": slot["job_count"], "total": slot["total"],
                     "success": slot["success"], "failed": slot["failed"],
                     "unfinished": slot["unfinished"], "waiting": slot["waiting"],
+                    # 有几轮是勾选重跑（0 表示全是正常分批生产）
+                    "rerun_runs": rerun_runs,
                     "state_sig": hashlib.md5("|".join(sorted(slot["sig"])).encode("utf-8")).hexdigest()[:12],
                     "first_at": slot["first_at"], "last_at": slot["last_at"] or 0,
                 })
@@ -1929,6 +1937,11 @@ class BatchManager:
             runs = self.run_views(batch) if isinstance(batch, dict) else []
             run_no_by_job = {str(view["job_id"]): view["no"] for view in runs if view.get("job_id")}
             run_changed = {view["no"]: bool(view.get("prompt_changed")) for view in runs}
+            # 第几轮是「勾选重跑」而不是正常分批生产：历史明细按行标注，别让重跑看着像
+            # 正常生产的又一批（同一条模板会因此出现两次，条数也会多出来）。
+            run_kind_by_no = {view["no"]: ("rerun" if str(view.get("kind") or "") == "rerun"
+                                           else "produce")
+                              for view in runs}
             run_nos_by_template: dict[str, list[int]] = {}
             for view in runs:
                 source = ((self.jobs.jobs.get(str(view.get("job_id") or "")) if self.jobs else None) or {})
@@ -1980,6 +1993,14 @@ class BatchManager:
                     # template 字段；它可能是完整云端 URL，只取文件名展示。
                     raw_name = (raw_name.rsplit("/", 1)[-1] or "") if isinstance(raw_name, str) else ""
                     template_name = names.get(template_id, "") or raw_name
+                    # 这一行属于哪一轮、这条模板在哪些轮出现过、其中哪几轮是「勾选重跑」。
+                    # 重跑行额外带 rerun_of（这条模板更早出现过的最早一轮），
+                    # 历史页写成「重跑 · 第 3/5 批（首次第 1 批）」，人和数字都对得上。
+                    own_run = run_no_by_job.get(str(job.get("id")), 0)
+                    tpl_runs = sorted(set(run_nos_by_template.get(template_id) or (
+                        [own_run] if own_run else [])))
+                    row_kind = run_kind_by_no.get(own_run, "produce")
+                    rerun_nos = [no for no in tpl_runs if run_kind_by_no.get(no) == "rerun"]
                     rows.append({
                         "job_id": str(job.get("id")),
                         "template_id": template_id,
@@ -1987,13 +2008,15 @@ class BatchManager:
                         "record_id": record_uid(str(job.get("id")), rec),
                         # 这一条属于第几批：run_no 是它最近一次生产所在轮次，
                         # run_nos 列出它出现过的全部轮次（重试会让同一条落在多轮）。
-                        "run_no": run_no_by_job.get(str(job.get("id")), 0),
-                        "run_nos": sorted(set(run_nos_by_template.get(template_id) or (
-                            [run_no_by_job[str(job.get("id"))]]
-                            if str(job.get("id")) in run_no_by_job else []))),
+                        "run_no": own_run,
+                        "run_nos": tpl_runs,
                         "run_total": len(runs),
-                        "run_prompt_changed": run_changed.get(
-                            run_no_by_job.get(str(job.get("id")), 0), False),
+                        # 这一轮是正常生产还是勾选重跑；rerun_nos = 这条模板被重跑过的轮次。
+                        "run_kind": row_kind,
+                        "rerun_nos": rerun_nos,
+                        "rerun_of": (next((no for no in tpl_runs if no < own_run), 0)
+                                     if row_kind == "rerun" else 0),
+                        "run_prompt_changed": run_changed.get(own_run, False),
                         "image_url": image_url,
                         "template_name": template_name,
                         # 管理员看全部用户时，明细行要能分辨是谁、什么时候、属于哪批。
@@ -2015,15 +2038,22 @@ class BatchManager:
                 # 历史明细里这个任务一条都看不见（卡片上的条数却已经算了它们）。
                 # waiting=True 让前端把状态写成「等待中」，并且不摆下载/对比按钮。
                 for tpl in _waiting_templates(job):
+                    own_run = run_no_by_job.get(str(job.get("id")), 0)
+                    tpl_runs = sorted(set(run_nos_by_template.get(tpl["id"]) or (
+                        [own_run] if own_run else [])))
+                    row_kind = run_kind_by_no.get(own_run, "produce")
                     rows.append({
                         "job_id": str(job.get("id")),
                         "template_id": tpl["id"],
                         "record_id": "",
-                        "run_no": run_no_by_job.get(str(job.get("id")), 0),
-                        "run_nos": sorted(set(run_nos_by_template.get(tpl["id"]) or (
-                            [run_no_by_job[str(job.get("id"))]]
-                            if str(job.get("id")) in run_no_by_job else []))),
+                        "run_no": own_run,
+                        "run_nos": tpl_runs,
                         "run_total": len(runs),
+                        "run_kind": row_kind,
+                        "rerun_nos": [no for no in tpl_runs
+                                      if run_kind_by_no.get(no) == "rerun"],
+                        "rerun_of": (next((no for no in tpl_runs if no < own_run), 0)
+                                     if row_kind == "rerun" else 0),
                         "run_prompt_changed": False,
                         "image_url": image_url,
                         "template_name": tpl["name"] or names.get(tpl["id"], ""),

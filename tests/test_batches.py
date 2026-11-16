@@ -874,7 +874,32 @@ def main() -> int:
         assert batch2["done"] == 5 and batch2["failed"] == 0, batch2
         code, _, view2 = call(alice, base, f"/api/batches/{batch2['id']}")
         assert body(view2)["batch"]["runs"][-1]["kind"] == "rerun", body(view2)["batch"]["runs"][-1]
+        # 历史明细：重跑行必须自带「重跑」标记，并指回这条模板最早出现在第几批；
+        # 原批那一行反过来要知道自己后来被重跑过（rerun_nos）。
+        code, _, hist2_raw = call(alice, base,
+                                  f"/api/history/groups/{batch2['id']}?offset=0&limit=200")
+        assert code == 200, (code, hist2_raw)
+        hist2 = body(hist2_raw)
+        # 这个批次前面还跑过 retry-failed（第 2 轮），所以重跑落在第 3 轮：
+        # 断言一律按 runs 里的实际轮次推，别把「第一批之后就是重跑」写死。
+        rerun_no = max(run["no"] for run in hist2["runs"])
+        assert hist2["runs"][-1]["kind"] == "rerun", hist2["runs"]
+        rerun_rows = [row for row in hist2["items"] if row.get("run_kind") == "rerun"]
+        assert len(rerun_rows) == 2, hist2["items"]
+        assert {row["template_id"] for row in rerun_rows} == set(pick), rerun_rows
+        assert all(row["run_no"] == rerun_no and row["rerun_of"] == 1
+                   for row in rerun_rows), rerun_rows
+        origin_rows = [row for row in hist2["items"]
+                       if row["template_id"] in pick and row.get("run_kind") == "produce"]
+        assert origin_rows, hist2["items"]
+        assert all(row["rerun_nos"] == [rerun_no] for row in origin_rows), origin_rows
+        assert len(hist2["items"]) == sum(num for num in
+                                          (5, 5, 2)), len(hist2["items"])   # 原批 + 重试 + 重跑
+        code, _, groups2 = call(alice, base, "/api/history/groups?lane=big")
+        card = next(row for row in body(groups2)["groups"] if row["key"] == batch2["id"])
+        assert card["rerun_runs"] == 1, card
         print("  ✓ rerun：勾选 2 条已完成条目重跑 → 成功、轮次标 kind=rerun、跑时再点 409")
+        print("  ✓ 历史明细：重跑行标 run_kind=rerun 并指回首次轮次，原批行标「已被重跑」，卡片含重跑轮数")
 
         # 参数与权限边界：空选 / 超上限 / 不在清单 / 非 owner
         code, _, empty_pick = call(alice, base, rerun_path, "POST", {"template_ids": []})
