@@ -2307,7 +2307,6 @@
       + b.items.map((item) => `${txt(item.template_id)}:${txt(item.state)}:${txt(item.job_id)}:${txt(item.error) ? 1 : 0}:${txt(item.verify_warn) ? 1 : 0}`).join(',');
     if (signature === b.itemsSignature && root.childElementCount) return;
     b.itemsSignature = signature;
-    hideHoverPreview(); // 卡片要重建：正悬停的那张会被移走，小窗先收起
     root.replaceChildren();
     const filtered = b.itemFilter === 'all' ? b.items : b.items.filter((item) => txt(item.state) === b.itemFilter);
     if (!b.items.length) {
@@ -2331,87 +2330,6 @@
     // 条目状态变了（比如生产中→已完成）：右侧预览栏跟着换片/换状态说明
     if (b.detailTid) renderItemPanel();
   }
-  /* ---------- 清单条目：悬浮预览「已生产的成片」 ----------
-     卡片保持原大小与排布，播放改成悬浮小窗：悬停媒体区 250ms 后出现，
-     离开/滚动即停。全页只有一个悬浮播放器，src 用完即清，不会多路并发拉流。
-     预览源只认这条条目自己已经生成好的视频（?play=1 走内联播放）；
-     还没生产的条目没有成片，就干脆不给悬浮预览，也不再拿模板视频凑数。 */
-  const hoverPreview = { box: null, video: null, note: null, timer: null, key: '' };
-
-  function ensureHoverPreview() {
-    if (hoverPreview.box) return;
-    const box = el('div', 'batch-hover-preview');
-    box.classList.add('hidden');
-    const video = document.createElement('video');
-    video.muted = true;      // 悬浮预览静音自动播，避免浏览器的自动播放拦截
-    video.loop = true;
-    video.playsInline = true;
-    video.preload = 'auto';
-    const note = el('div', 'batch-hover-note hidden');
-    box.append(video, note);
-    document.body.append(box);
-    hoverPreview.box = box;
-    hoverPreview.video = video;
-    hoverPreview.note = note;
-  }
-
-  function hideHoverPreview() {
-    if (hoverPreview.timer) { clearTimeout(hoverPreview.timer); hoverPreview.timer = null; }
-    const box = hoverPreview.box;
-    const video = hoverPreview.video;
-    if (!box) return;
-    try { video.pause(); } catch (_) { /* 已释放时 pause 可能抛错，忽略 */ }
-    video.removeAttribute('src');
-    if (video.load) video.load();
-    box.classList.add('hidden');
-    hoverPreview.note.classList.add('hidden');
-    hoverPreview.key = '';
-  }
-
-  function showHoverPreview(media, url, name) {
-    if (!url) return;
-    ensureHoverPreview();
-    if (hoverPreview.key === url && !hoverPreview.box.classList.contains('hidden')) return;
-    hideHoverPreview();
-    hoverPreview.key = url;
-    const box = hoverPreview.box;
-    const video = hoverPreview.video;
-    const note = hoverPreview.note;
-    video.setAttribute('aria-label', `${name} 成片预览`);
-    video.onerror = () => {
-      note.textContent = '无法预览：视频还没落到本机，或文件已被清理（重跑后请稍等片刻）';
-      note.classList.remove('hidden');
-    };
-    // 摆位：贴着缩略图，默认在其上方放不下就换到下方，左右不出视口。
-    // 成片是 9:16，小窗按竖屏比例算高度，别用 16:10 估矮了被裁。
-    const rect = media.getBoundingClientRect();
-    const width = Math.min(220, window.innerWidth - 16);
-    const estHeight = width * 16 / 9;
-    const left = Math.min(Math.max(8, rect.left + rect.width / 2 - width / 2), window.innerWidth - width - 8);
-    let top = rect.top - estHeight - 8;
-    if (top < 8) top = Math.max(8, Math.min(rect.top + 8, window.innerHeight - estHeight - 8));
-    if (top + estHeight > window.innerHeight - 8) top = Math.max(8, window.innerHeight - estHeight - 8);
-    box.style.left = `${Math.round(left)}px`;
-    box.style.top = `${Math.round(top)}px`;
-    box.style.width = `${width}px`;
-    box.classList.remove('hidden');
-    video.src = url;
-    // 悬停小窗一起播会和右侧大预览撞声音：先暂停右侧
-    const panelVideo = $('batch-item-panel-video');
-    if (panelVideo) { try { panelVideo.pause(); } catch (_) { /* 已释放 */ } }
-    const promise = video.play();
-    if (promise && typeof promise.catch === 'function') promise.catch(() => { /* 静音被拦的概率极低，移开再悬停即可 */ });
-  }
-
-  function scheduleHoverPreview(media, url, name) {
-    if (!url) return;
-    if (hoverPreview.timer) clearTimeout(hoverPreview.timer);
-    hoverPreview.timer = setTimeout(() => {
-      hoverPreview.timer = null;
-      showHoverPreview(media, url, name);
-    }, 250);
-  }
-
   /** 这条条目已生产成片的预览地址；没有成片（待生产/生产中/下载失败）返回空串。 */
   function producedPreviewUrl(item, tid) {
     if (!tid || (txt(item.state) || 'pending') !== 'done' || item.download_failed) return '';
@@ -2456,7 +2374,6 @@
   function openItemPanel(item) {
     const tid = txt(item && item.template_id);
     if (!tid) return;
-    hideHoverPreview();
     b.detailTid = tid;
     renderItemPanel();
   }
@@ -2564,15 +2481,13 @@
     const media = el('div', 'batch-item-media');
     const previewUrl = producedPreviewUrl(item, tid);
     if (previewUrl) {
-      // ▶ 只做视觉提示：悬停缩略图浮出小窗快速看一眼，点卡片才是右侧大预览
+      // ▶ 只是「这条有成片」的视觉提示：卡片不再自动预览，点卡片才在右侧放大播
       const play = el('button', 'batch-item-play', '▶');
       play.type = 'button';
       play.tabIndex = -1;
       play.setAttribute('aria-hidden', 'true');
-      play.title = '悬停预览，或点卡片在右侧放大看';
+      play.title = '点卡片在右侧放大看';
       media.append(play);
-      media.addEventListener('mouseenter', () => scheduleHoverPreview(media, previewUrl, name));
-      media.addEventListener('mouseleave', hideHoverPreview);
     } else if (tid) {
       // 没有成片就不预览（模板视频不再当代替），只用一个短标签说明为什么没得看
       const why = state === 'producing' ? '生产中，出片后可预览'
@@ -3581,8 +3496,6 @@
     video.addEventListener('playing', () => showPreviewNote(''));
     window.addEventListener('resize', queueCandLayout);
     // 悬浮预览小窗跟着鼠标走：页面滚动（含内层容器）或窗口缩放时直接收起
-    window.addEventListener('scroll', hideHoverPreview, true);
-    window.addEventListener('resize', hideHoverPreview);
     watchCandGrid();
   }
 
