@@ -1165,9 +1165,13 @@ class BatchManager:
             raise BatchError(f"生成数量已达上限：该账户已用 {used} 条 / 上限 {quota} 条，"
                              f"本次 {count} 条会超出额度；请联系管理员调整。", 403)
 
-    def _start_run(self, batch: dict, user: dict, wanted: tuple[str, ...], count: int,
-                   empty_message: str) -> dict:
-        """在锁内取数 → 校验模板 → 建 job → 标 producing。调用方必须已持锁。"""
+    def _start_run(self, batch: dict, user: dict, queue: list[dict], count: int,
+                   empty_message: str, run_kind: str = "produce") -> dict:
+        """校验模板 → 建 job → 标 producing。调用方必须已持锁。
+
+        queue 由调用方选好（produce 取 pending、retry 取 failed、rerun 取勾选的模板），
+        这里只做公共校验与提交，保证「先落标记再建 job」「单轮单 active_job」只有一份实现。
+        """
         if batch.get("state") != "locked":
             raise BatchError("请先锁定清单再生产。", 409)
         if batch.get("active_job_id"):
@@ -1179,7 +1183,6 @@ class BatchManager:
             if not Path(str(slot.get("path") or "")).is_file():
                 raise BatchError(f"第 {index} 张批次图片已丢失，请重新上传或新开批次。", 404)
         image_path = Path(slots[0]["path"])
-        queue = [item for item in (batch.get("items") or []) if item.get("state") in wanted]
         # 「云端已出片、只是下载失败」的条目绝不能重跑：重跑=重新提交=二次计费。
         # 它们只能走批次页的「复查补下载」。这里排掉并计数，前端提示「已跳过 N 条」。
         blocked_download = [item for item in queue if item.get("download_failed")]
@@ -1277,6 +1280,8 @@ class BatchManager:
         batch.setdefault("runs", []).append({
             "job_id": job_id, "count": len(taken), "started_at": time.time(),
             "finished_at": None, "success": 0, "failed": 0, "blocked": len(blocked),
+            # produce / rerun：轮次来源。重跑轮在历史与轮次条里单独标注，免得看着像重复生产。
+            "kind": run_kind,
             # 这一轮用的定妆图快照：之后换图时，历史里还能看出「这一轮是哪张图跑的」。
             "image_upload_id": str(slots[0].get("upload_id") or ""),
             "image_name": str(slots[0].get("name") or ""),
@@ -1317,15 +1322,16 @@ class BatchManager:
         with self.mutex:
             batch = self._authorized(batch_id, user)
             self._reconcile(batch)
+            items = list(batch.get("items") or [])
+            pending_queue = [item for item in items if str(item.get("state") or "") == "pending"]
             if count < PRODUCE_MIN:
                 # 低于最小生成单位只有一种合法情形：清单本身只剩这么多（跑掉零头）。
                 # 否则 3 条也能随时插队，最小单位就形同虚设。
-                pending = sum(1 for item in (batch.get("items") or [])
-                              if str(item.get("state") or "") == "pending")
+                pending = len(pending_queue)
                 if pending and count != pending:
                     raise BatchError(
                         f"每次最少生产 {PRODUCE_MIN} 条；清单只剩 {pending} 条时可以一次提交全部剩余。")
-            return self._start_run(batch, user, ("pending",), count,
+            return self._start_run(batch, user, pending_queue, count,
                                    "没有待生产的条目，可重试失败项或关闭批次。")
 
     def retry_failed(self, batch_id: str, user: dict, data: dict) -> dict:
@@ -1336,7 +1342,63 @@ class BatchManager:
         with self.mutex:
             batch = self._authorized(batch_id, user)
             self._reconcile(batch)
-            return self._start_run(batch, user, ("failed",), count, "没有失败的条目需要重试。")
+            failed_queue = [item for item in (batch.get("items") or [])
+                            if str(item.get("state") or "") == "failed"]
+            return self._start_run(batch, user, failed_queue, count, "没有失败的条目需要重试。")
+
+    def rerun(self, batch_id: str, user: dict, data: dict) -> dict:
+        """按模板号重跑勾选的条目（批次内快捷重跑）。
+
+        与 produce / retry-failed 的区别：不看条目状态，只看用户勾了哪些模板，
+        所以「已完成」「已失败」的条目都能再提交一次。代价同样是二次计费，
+        前端必须先二次确认。
+        """
+        raw = data.get("template_ids", data.get("templates"))
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, list):
+            raise BatchError("请选择要重跑的模板。")
+        ids: list[str] = []
+        for entry in raw:
+            tid = str(entry or "").strip()
+            if tid and tid not in ids:
+                ids.append(tid)
+        if not ids:
+            raise BatchError("请选择要重跑的模板。")
+        max_run = self.settings.max_batch_run_items
+        if len(ids) > max_run:
+            raise BatchError(f"单次最多重跑 {max_run} 条，请分批选择。")
+        with self.mutex:
+            batch = self._authorized(batch_id, user)
+            self._reconcile(batch)
+            if batch.get("state") == "closed":
+                raise BatchError("批次已关闭，不能再重跑。", 409)
+            if batch.get("state") != "locked":
+                raise BatchError("请先锁定清单再重跑。", 409)
+            if batch.get("active_job_id"):
+                raise BatchError("本批次有任务在跑，请等它结束。", 409)
+            index: dict[str, dict] = {}
+            for item in batch.get("items") or []:
+                index.setdefault(str(item.get("template_id") or ""), item)
+            missing = [tid for tid in ids if tid not in index]
+            if missing:
+                shown = "、".join(missing[:3]) + (" 等" if len(missing) > 3 else "")
+                raise BatchError(
+                    f"清单里找不到这 {len(missing)} 个模板（可能已被移出清单）：{shown}。", 404)
+            queue = [index[tid] for tid in ids]
+            producing = [item for item in queue
+                         if str(item.get("state") or "") == "producing"]
+            if producing:
+                raise BatchError(
+                    f"这 {len(producing)} 条正在生产，请等本轮结束后再重跑。", 409)
+            # 与 _start_run 同一口径，但先在这里拦住并给出更明确的指引（别只说「没有可重跑条目」）。
+            blocked_download = [item for item in queue if item.get("download_failed")]
+            if blocked_download:
+                raise BatchError(
+                    f"这 {len(blocked_download)} 条是「云端已出片、只是下载失败」的条目："
+                    "重跑会重新提交、二次计费。请先点「复查补下载」按原 taskId 把成片补回来。", 409)
+            return self._start_run(batch, user, queue, len(queue),
+                                   "所选模板都不在可重跑范围内。", run_kind="rerun")
 
     # ------------------------------------------------------------------ #8 关闭
     def close(self, batch_id: str, user: dict) -> dict:
@@ -1480,13 +1542,22 @@ class BatchManager:
 
         资格：批次存在且属于本人（管理员不限）。小批量试跑不建批次，永远没有 batch_ref；
         批次自己的零头/重试即使被判成 lane=small，也照常收进整批包。
-        口径：遍历每一轮 run 的成功记录，按场景 id 去重、保留最新一次成功的视频，
-        与「单条下载」同源（job 输出目录里的 <场景id>.mp4）。
+        口径：遍历每一轮 run 的成功记录，与「单条下载」同源（job 输出目录里的 <场景id>.mp4）。
+        **不去重**：同一条模板可能先正常生产、后来又勾选重跑，两个版本都是成品，
+        整批下载要把它们都给出去（2026-11-16 需求：所有视频都下载）。
+        **CP 前缀只给「已有原片」的重跑版**：同一条模板在更早的轮次里已经出过片，
+        这一版才叫重跑的第二版，名字加 "CP-"（重跑多次依次 -2、-3）；重跑轮里
+        第一次补生产的条目本来就没有原片，照常用原名，不制造无意义的 CP。
         """
         with self.mutex:
             batch = self._authorized(batch_id, user)
             self._reconcile(batch)
-            found: dict[str, Path] = {}
+            rerun_jobs = {str(run.get("job_id") or "")
+                          for run in (batch.get("runs") or [])
+                          if str(run.get("kind") or "") == "rerun"}
+            files: list[tuple[str, Path]] = []
+            produced: set[str] = set()      # 已经收进包的模板＝下载里已有的「原片」
+            used: set[str] = set()
             for job in self._batch_jobs(batch):
                 jid = str(job.get("id") or "")
                 out = self.jobs.output_path(jid) if self.jobs else None
@@ -1494,6 +1565,7 @@ class BatchManager:
                     out = relocate(job["out_dir"], self.settings.data_dir)
                 if not out:
                     continue
+                rerun = jid in rerun_jobs
                 for rec in job.get("records") or []:
                     if str(rec.get("status") or "") != "success":
                         continue
@@ -1502,11 +1574,63 @@ class BatchManager:
                     if not tid or not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", tid):
                         continue
                     video = out / f"{tid}.mp4"
-                    if video.is_file():
-                        found[tid] = video
+                    if not video.is_file():
+                        continue
+                    cp = rerun and tid in produced
+                    base = f"CP-{tid}" if cp else tid
+                    name = f"{base}.mp4"
+                    seq = 2
+                    while name.casefold() in used:
+                        name = f"{base}-{seq}.mp4"
+                        seq += 1
+                    used.add(name.casefold())
+                    produced.add(tid)
+                    files.append((name, video))
             return {"id": str(batch.get("id") or ""),
                     "batch_no": str(batch.get("batch_no") or ""),
-                    "files": [(f"{tid}.mp4", path) for tid, path in sorted(found.items())]}
+                    "files": files}
+
+    def rerun_duplicates(self, job_id: str) -> set[str]:
+        """这个 job 里哪些模板是「重跑出来的第二版」（下载文件名要加 CP 前缀）。
+
+        条件两条同时成立：本 job 在批次 runs 里标了 kind="rerun"，且同一条模板在
+        它之前的轮次里已经成功出过片。重跑轮里第一次补生产的条目不算重复，返回集合里没有它。
+        """
+        jid = str(job_id or "")
+        if not jid:
+            return set()
+        jobs = self.jobs.jobs if self.jobs is not None else {}
+        batch_ref = str((jobs.get(jid) or {}).get("batch_ref") or "")
+        batch = self.batches.get(batch_ref) if batch_ref else None
+        runs = list((batch or {}).get("runs") or [])
+        index = next((i for i, run in enumerate(runs)
+                      if str(run.get("job_id") or "") == jid), -1)
+        if index < 0 or str(runs[index].get("kind") or "") != "rerun":
+            return set()
+        own = {str(rec.get("id") or "") for rec in ((jobs.get(jid) or {}).get("records") or [])
+               if str(rec.get("status") or "") == "success"}
+        seen: set[str] = set()
+        for run in runs[:index]:
+            earlier = jobs.get(str(run.get("job_id") or "")) or {}
+            for rec in earlier.get("records") or []:
+                if str(rec.get("status") or "") == "success":
+                    seen.add(str(rec.get("id") or ""))
+        return seen & own
+
+    def is_rerun_job(self, job_id: str) -> bool:
+        """这个 job 是不是某个批次的「勾选重跑」轮。"""
+        jid = str(job_id or "")
+        if not jid:
+            return False
+        if self.jobs is not None:
+            batch_ref = str((self.jobs.jobs.get(jid) or {}).get("batch_ref") or "")
+        else:
+            batch_ref = ""
+        batch = self.batches.get(batch_ref) if batch_ref else None
+        for run in (batch or {}).get("runs") or []:
+            if str(run.get("job_id") or "") == jid:
+                return str(run.get("kind") or "") == "rerun"
+        return False
 
     def zip_path(self, batch_id: str, user: dict,
                  files: list[tuple[str, Path]] | None = None) -> Path:
@@ -1720,6 +1844,8 @@ class BatchManager:
                 "finished_at": float(run.get("finished_at") or 0) or 0,
                 "success": _as_int(run.get("success"), 0) or 0,
                 "failed": _as_int(run.get("failed"), 0) or 0,
+                # produce / rerun：重跑轮（按勾选模板再提交一次）在轮次条里单独标注。
+                "kind": "rerun" if str(run.get("kind") or "") == "rerun" else "produce",
                 "prompt": prompt,
                 "prompt_changed": bool(prompt) and previous is not None and prompt != previous,
                 # 这一轮用的定妆图（老批次没有快照 → 空，前端回退到批次当前图）。

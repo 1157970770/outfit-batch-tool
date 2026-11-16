@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from http.server import ThreadingHTTPServer
@@ -154,7 +155,7 @@ def main() -> int:
         assert info["batch_no"] == "AW26-001" and info["id"] == "B1", info
         by_name = dict(info["files"])
         assert by_name["001.mp4"].parent.name == "job1", "第一轮成功的视频不能漏"
-        assert by_name["002.mp4"].parent.name == "job2", "同场景要保留最新一次成功"
+        assert by_name["002.mp4"].parent.name == "job2", "002 只在第二轮成功，照原样进包"
         assert by_name["004.mp4"].parent.name == "jobSmall", "批次零头（lane=small）也要进包"
         assert not any("/" in name or ".." in name for name in names), names
         print("  ✓ 完整收集：多轮成功视频与批次零头都进包，路径穿越记录被排除")
@@ -210,6 +211,37 @@ def main() -> int:
         assert [n for n, _ in batches.batch_videos("B4", alice)["files"]] == ["006.mp4"]
         print("  ✓ 兼容：老批次无 runs 时按 items / batch_ref 兜底")
 
+        # 勾选重跑：同一模板出过两版，两版都要下载；只有「已有原片」的那版加 CP。
+        write_job(settings, manager, "jobRerun", "alice",
+                  [{"id": "006", "status": "success"}],
+                  out_root=out_root, batch_ref="B5", created_at=time.time())
+        write_job(settings, manager, "jobRerun2", "alice",
+                  [{"id": "006", "status": "success"}],
+                  out_root=out_root, batch_ref="B5", created_at=time.time() + 1)
+        # 重跑里第一次补生产的条目（007 从没出过片）：不加 CP，照常用原名。
+        write_job(settings, manager, "jobRerun3", "alice",
+                  [{"id": "007", "status": "success"}],
+                  out_root=out_root, batch_ref="B5", created_at=time.time() + 2)
+        make_batch(batches, "B5", "alice",
+                   runs=[{"job_id": "jobOld", "kind": "produce"},
+                         {"job_id": "jobRerun", "kind": "rerun"},
+                         {"job_id": "jobRerun2", "kind": "rerun"},
+                         {"job_id": "jobRerun3", "kind": "rerun"}],
+                   items=[{"template_id": "006", "state": "done", "job_id": "jobRerun2"},
+                          {"template_id": "007", "state": "done", "job_id": "jobRerun3"}])
+        rerun_names = [n for n, _ in batches.batch_videos("B5", alice)["files"]]
+        assert rerun_names == ["006.mp4", "CP-006.mp4", "CP-006-2.mp4", "007.mp4"], rerun_names
+        assert batches.is_rerun_job("jobRerun") and batches.is_rerun_job("jobRerun2"), "重跑轮要认得出"
+        assert not batches.is_rerun_job("jobOld"), "正常生产的轮次不能被当成重跑"
+        assert batches.rerun_duplicates("jobRerun") == {"006"}, "第一版重跑：006 已有原片"
+        assert batches.rerun_duplicates("jobRerun3") == set(), "第一次补生产的不算重复"
+        # CP 前缀的必须指向重跑那一轮的文件，不能把原片又打一遍。
+        rerun_files = dict(batches.batch_videos("B5", alice)["files"])
+        assert rerun_files["CP-006.mp4"].parent.name == "jobRerun", rerun_files
+        assert rerun_files["CP-006-2.mp4"].parent.name == "jobRerun2", rerun_files
+        assert rerun_files["007.mp4"].parent.name == "jobRerun3", rerun_files
+        print("  ✓ 重跑：原片与重跑版都下载，只有已有原片的版本加 CP，首次补生产用原名")
+
         # ---------- HTTP：probe / 真实 zip / 权限 / 试跑拒绝
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
         server.daemon_threads = True
@@ -243,6 +275,18 @@ def main() -> int:
         assert code == 200 and json.loads(only.decode("utf-8"))["count"] == 1, (code, only)
         assert call(alice_op, base, "/api/batches/B3/files.zip")[0] == 404, "空批次"
         print("  ✓ HTTP：probe 返回数量 / zip 可下载 / 跨账户 403 / 零头批次可打包 / 空批次 404")
+
+        # 单条下载：只有「已有原片」的重跑版带 CP，正常轮次与首次补生产都不带。
+        code, headers, _ = call(alice_op, base, "/api/jobs/jobRerun/download/006")
+        disp = urllib.parse.unquote(headers.get("Content-Disposition") or "")
+        assert code == 200 and "CP-006" in disp, (code, disp)
+        code, headers, _ = call(alice_op, base, "/api/jobs/jobOld/download/006")
+        disp = urllib.parse.unquote(headers.get("Content-Disposition") or "")
+        assert code == 200 and "CP-" not in disp, (code, disp)
+        code, headers, _ = call(alice_op, base, "/api/jobs/jobRerun3/download/007")
+        disp = urllib.parse.unquote(headers.get("Content-Disposition") or "")
+        assert code == 200 and "CP-" not in disp, "首次补生产不该加 CP：" + disp
+        print("  ✓ 单条下载：已有原片的重跑版带 CP，正常轮次与首次补生产不带")
 
         # ---------- 异步打包：POST 建任务 → 轮询状态 → 下载成品
         code, _, raw = call(alice_op, base, "/api/batches/B1/files.zip/jobs", "POST", {})

@@ -65,6 +65,9 @@
     // 复查超时条目的轮询窗口（毫秒时间戳，0=不轮询）：点击复查后撑 3 分钟，
     // 等后台线程把「云端已出片」的条目补下载并翻成已完成。
     recheckPoll: 0,
+    // 批次内快捷重跑：勾选的模板号集合。按 template_id 存（不是 DOM 勾选状态），
+    // 4 秒轮询重建条目卡、切状态筛选、翻「加载更多」都不会丢勾选。
+    rerunSelected: new Set(),
     // 建批次时的 10 槽位本地状态；锁定后追加细节图时的错误文案（轮询重渲染不丢）
     slots: [], slotBusy: false, slotError: '',
     // 分批生产页换定妆图：上传中标记与错误文案（4 秒轮询重渲染不丢）
@@ -479,7 +482,8 @@
       dlBtn.classList.toggle('hidden', !canDownload);
       dlBtn.disabled = !canDownload || b.busy;
       dlBtn.title = canDownload
-        ? `打包下载本批次全部已出片视频（清单显示已完成 ${done} 条）` : '';
+        ? `打包下载本批次全部已出片视频（清单已完成 ${done} 条；`
+          + '重跑版与原片一起下载，已有原片的重跑版文件名带 CP- 前缀）' : '';
     }
     // 永久档案：只要批次存在就给入口（草稿也能下，档案里已有款号/提示词/当前图片）；
     // 老批次第一次下载时由后端补复制图片，不阻塞页面。
@@ -1933,6 +1937,7 @@
       retryBox.classList.remove('hidden');
     }
     if (!retryBox.childNodes.length) retryBox.classList.add('hidden');
+    renderRerunBar();
   }
 
   /* ---------- 分批生产页：更换定妆图 ----------
@@ -2167,6 +2172,130 @@
     }
   }
 
+  /* ---------- 批次内快捷重跑：勾选条目 → 直接重跑所选模板 ----------
+     和「重试失败的 N 条」的区别：这里不看条目状态，用户勾了哪条就重跑哪条，
+     所以「已完成」的条目也能再跑一次（模型出的片不满意时最常用）。
+     代价同样是二次计费，所以提交前必须确认；传给服务端的是模板号，
+     不是 job_id —— 服务端按模板号重新解析条目，前端拿过期条目也不会提交错东西。 */
+  function rerunPickable(item) {
+    return !!txt(item.template_id) && txt(item.state) !== 'producing' && !item.download_failed;
+  }
+
+  function renderRerunBar() {
+    const bar = $('batch-rerun-bar');
+    if (!bar) return;
+    const batch = b.current;
+    const items = Array.isArray(b.items) ? b.items : [];
+    // 已不在清单里的勾选顺手丢掉（服务端删过条目），免得提交时报「找不到模板」
+    const alive = new Set(items.map((item) => txt(item.template_id)));
+    for (const tid of Array.from(b.rerunSelected)) if (!alive.has(tid)) b.rerunSelected.delete(tid);
+    const pickable = items.filter(rerunPickable);
+    const count = pickable.filter((item) => b.rerunSelected.has(txt(item.template_id))).length;
+    const locked = !!batch && b.mode === 'view' && txt(batch.state) === 'locked';
+    const activeId = txt(batch && batch.active_job_id);
+    const closed = txt(batch && batch.state) === 'closed';
+    // 没有可重跑的条目时整条收起，不占清单上方的高度
+    bar.classList.toggle('hidden', !locked || !pickable.length);
+
+    const label = $('batch-rerun-count');
+    if (label) label.textContent = count ? `已选 ${count} 条` : `未选（可重跑 ${pickable.length} 条）`;
+    const apply = $('batch-rerun-apply');
+    if (apply) {
+      apply.textContent = count ? `重跑选中 ${count} 条` : '重跑选中';
+      apply.disabled = b.busy || !!activeId || closed || count === 0;
+      apply.title = activeId ? '本批次有任务在跑，等结束后再重跑'
+        : closed ? '批次已关闭，不能再重跑'
+        : count ? '按勾选的模板重新提交一次（会再次计费）'
+        : '先在条目上勾选要重跑的模板';
+    }
+    const all = $('batch-rerun-all');
+    if (all) {
+      all.textContent = `全选可重跑（${pickable.length}）`;
+      all.disabled = b.busy || !!activeId || closed || !pickable.length;
+    }
+    const clear = $('batch-rerun-clear');
+    if (clear) clear.disabled = b.busy || count === 0;
+    const hint = $('batch-rerun-hint');
+    if (hint) {
+      hint.textContent = activeId ? '本轮任务在跑，跑完再重跑'
+        : '重跑＝按所选模板重新提交一次，会再次计费；已完成条目会变回生产中';
+    }
+  }
+
+  function toggleRerunPick(tid, checked) {
+    if (!tid) return;
+    if (checked) b.rerunSelected.add(tid); else b.rerunSelected.delete(tid);
+    // 只改这一张卡的高亮，不重建列表：避免把正在悬停的视频预览收掉
+    for (const card of $('batch-item-list').querySelectorAll('.batch-item-card')) {
+      if (txt(card.dataset.tid) === tid) { card.classList.toggle('is-picked', checked); break; }
+    }
+    renderRerunBar();
+  }
+
+  // 全选/清空：直接改勾选框状态（不重建整张卡，避免正在悬停的预览被收起）
+  function syncPickBoxes() {
+    const root = $('batch-item-list');
+    if (!root) return;
+    for (const card of root.querySelectorAll('.batch-item-card')) {
+      const on = b.rerunSelected.has(txt(card.dataset.tid));
+      const box = card.querySelector('.batch-item-pick input');
+      if (box && !box.disabled) box.checked = on;
+      card.classList.toggle('is-picked', on && !!box && !box.disabled);
+    }
+  }
+
+  function rerunSelectAll(checked) {
+    if (checked) {
+      b.rerunSelected = new Set((b.items || []).filter(rerunPickable).map((item) => txt(item.template_id)));
+    } else {
+      b.rerunSelected.clear();
+    }
+    syncPickBoxes();
+    renderRerunBar();
+  }
+
+  async function rerunSelected() {
+    const batch = b.current;
+    if (b.busy || !batch || !batch.id) return;
+    const picked = (b.items || []).filter((item) => b.rerunSelected.has(txt(item.template_id)));
+    if (!picked.length) { toast('先在条目上勾选要重跑的模板。'); return; }
+    const ids = picked.map((item) => txt(item.template_id)).filter(Boolean);
+    // 确认框把「二次计费」和「待生产的那部分只是正常生产」分开说清楚
+    const again = picked.filter((item) => ['done', 'failed'].includes(txt(item.state))).length;
+    const fresh = picked.length - again;
+    const lines = [`重跑选中的 ${picked.length} 条模板？`];
+    if (again) lines.push(`\n\n· 已完成 / 失败 ${again} 条：会重新生成，二次计费`);
+    if (fresh) lines.push(`\n· 待生产 ${fresh} 条：按正常生产提交`);
+    lines.push('\n\n提交后不能撤回。是否继续？');
+    if (!confirm(lines.join(''))) return;
+    b.busy = true;
+    renderProduce(batch);
+    renderRerunBar();
+    $('batch-produce-error').classList.add('hidden');
+    try {
+      const data = await api(`/api/batches/${encodeURIComponent(batch.id)}/rerun`, {
+        method: 'POST',
+        body: JSON.stringify({ template_ids: ids }),
+      });
+      const taken = num(data.taken, ids.length);
+      const blocked = Array.isArray(data.blocked) ? data.blocked.length : 0;
+      const message = [taken < ids.length ? `本批只剩 ${taken} 条，已全部提交。` : `已提交 ${taken} 条重跑任务，正在生产。`];
+      if (blocked) message.push(`${blocked} 条模板已不可用，已标为失败`);
+      toast(message.join(' '));
+      b.rerunSelected.clear();
+      b.busy = false;
+      await refreshBatch(false);
+    } catch (err) {
+      b.busy = false;
+      toast(err.message);
+      const node = $('batch-produce-error');
+      node.textContent = err.message;
+      node.classList.remove('hidden');
+      renderProduce(batch);
+      renderRerunBar();
+    }
+  }
+
   function itemStateClass(state) {
     if (state === 'done') return 'batch-done';
     if (state === 'failed') return 'batch-failed';
@@ -2175,6 +2304,7 @@
   }
   function renderItems() {
     const root = $('batch-item-list');
+    renderRerunBar();   // 勾选条跟着条目一起刷（busy/active/closed 由 renderProduce 也会刷一次）
     // 轮询每 4 秒来一次：条目状态没变就不重建 DOM，避免用户正在看的列表被刷掉。
     const signature = `${b.itemFilter}|${b.itemLimit}|${b.items.length}|`
       + b.items.map((item) => `${txt(item.template_id)}:${txt(item.state)}:${txt(item.job_id)}:${txt(item.error) ? 1 : 0}:${txt(item.verify_warn) ? 1 : 0}`).join(',');
@@ -2282,6 +2412,23 @@
     const name = txt(item.name) || tid || '未命名场景';
     const card = el('article', 'batch-item-card');
     card.dataset.state = state;
+    card.dataset.tid = tid;
+    // 勾选框：批次内快捷重跑用。生产中、「云端已出片只是下载失败」的条目不能勾
+    // （后者重跑会二次计费，只能走「复查补下载」）。
+    const pickable = state !== 'producing' && !item.download_failed && !!tid;
+    const picked = !!tid && b.rerunSelected.has(tid);
+    card.classList.toggle('is-picked', picked);
+    const pick = el('label', `batch-item-pick${pickable ? '' : ' is-off'}`);
+    const pickBox = el('input');
+    pickBox.type = 'checkbox';
+    pickBox.checked = picked;
+    pickBox.disabled = !pickable || b.busy;
+    pickBox.setAttribute('aria-label', `选择重跑 ${name}`);
+    pickBox.addEventListener('change', () => toggleRerunPick(tid, pickBox.checked));
+    pick.title = pickable ? '勾选后点「重跑选中」重新生产这个模板'
+      : state === 'producing' ? '这条正在生产，等本轮结束再重跑'
+      : '这条是「云端已出片、只是下载失败」：请用「复查补下载」，重跑会二次计费';
+    pick.append(pickBox);
 
     const media = el('div', 'batch-item-media');
     if (tid) {
@@ -2337,7 +2484,7 @@
     }
     if (!actions.childNodes.length) actions.append(el('span', 'muted batch-item-none', '—'));
 
-    card.append(media, body, actions);
+    card.append(media, body, actions, pick);
     return card;
   }
 
@@ -2555,6 +2702,7 @@
   function resetItemsView() {
     b.itemFilter = 'all';
     b.itemLimit = ITEM_PAGE;
+    b.rerunSelected.clear();  // 换批次/新建：上一个批次的勾选不带过来
     b.promptOpen = false;     // 换批次时提示词回到折叠态
     if ($('batch-item-filter')) $('batch-item-filter').value = 'all';
   }
@@ -2843,6 +2991,13 @@
       if (num(run.success)) meta.push(`成功 ${num(run.success)}`);
       if (num(run.failed)) meta.push(`失败 ${num(run.failed)}`);
       if (num(run.started_at)) meta.push(fmtTime(run.started_at));
+      head.append(el('small', null, meta.join(' · ')));
+      // 重跑轮（批次页勾选模板直接再提交）：与正常生产分开标，免得看着像重复提交
+      if (txt(run.kind) === 'rerun') {
+        const badge = el('span', 'history-run-badge', '重跑');
+        badge.title = '这一轮是勾选模板后直接重跑的：同一条模板可能已经出过片，是二次提交';
+        head.append(badge);
+      }
       head.append(el('small', null, meta.join(' · ')));
       if (run.prompt_changed) {
         const badge = el('span', 'history-run-badge', '提示词已改');
@@ -3264,6 +3419,13 @@
       renderItems();
     });
     $('batch-items-more').addEventListener('click', () => { b.itemLimit += ITEM_PAGE; renderItems(); });
+    // 批次内快捷重跑：勾选条目 → 重跑所选模板（与「生产 N 条」「重试失败」并列的第三个入口）
+    const rerunApply = $('batch-rerun-apply');
+    if (rerunApply) rerunApply.addEventListener('click', rerunSelected);
+    const rerunAll = $('batch-rerun-all');
+    if (rerunAll) rerunAll.addEventListener('click', () => rerunSelectAll(true));
+    const rerunClear = $('batch-rerun-clear');
+    if (rerunClear) rerunClear.addEventListener('click', () => rerunSelectAll(false));
     // 自定条数：点「生产」或输入框回车都走同一条校验（下限/剩余/上限）
     const applyBtn = $('batch-produce-apply');
     if (applyBtn) applyBtn.addEventListener('click', produceCustom);

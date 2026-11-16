@@ -1156,6 +1156,8 @@ def make_handler(app: WebApplication):
                         return self._batch_prompt(parts[2], data, user)
                     if action == "retry-failed":
                         return self._batch_retry(parts[2], data, user)
+                    if action == "rerun":
+                        return self._batch_rerun(parts[2], data, user)
                     if action == "recheck":
                         return self._batch_recheck(parts[2], user)
             if path == "/api/tags" or path.startswith("/api/tags/"):
@@ -1853,6 +1855,18 @@ def make_handler(app: WebApplication):
                 return self._error(exc, exc.status)
             return self._json({"ok": True, **result}, 201)
 
+        def _batch_rerun(self, batch_id, data, user):
+            """POST /api/batches/{id}/rerun {template_ids:[...]}：批次内快捷重跑勾选的模板。
+
+            与 produce / retry-failed 同一套提交路径，唯一区别是条目按模板号选、不看原状态，
+            所以已完成的条目也能再跑一次（二次计费，前端负责确认）。
+            """
+            try:
+                result = app.batches.rerun(batch_id, user, data)
+            except BatchError as exc:
+                return self._error(exc, exc.status)
+            return self._json({"ok": True, **result}, 201)
+
         def _batch_recheck(self, batch_id, user):
             """POST /api/batches/{id}/recheck：把该批次里所有超时 job 按原 taskId 查一遍。
 
@@ -2513,7 +2527,10 @@ def make_handler(app: WebApplication):
             path = out / f"{template_id}.mp4" if out else None
             if not rec or rec.get("status") != "success" or not path or not path.is_file():
                 return self._error("视频还没有生成完成。", 404)
-            return self._send_file(path, "video/mp4", f"{job_id}-{template_id}.mp4", inline=self.headers.get("X-Playback") == "1")
+            # 只有「已有原片」的重跑版才加 CP 前缀：第一次补生产的条目照常用原名。
+            cp = "CP-" if template_id in app.batches.rerun_duplicates(job_id) else ""
+            return self._send_file(path, "video/mp4", f"{job_id}-{cp}{template_id}.mp4",
+                                   inline=self.headers.get("X-Playback") == "1")
 
         def _job_zip(self, job_id, user):
             job = self._authorized_job(job_id, user)
@@ -2522,12 +2539,13 @@ def make_handler(app: WebApplication):
                 return self._error("暂时没有可下载的视频。", 404)
             zip_path = temp_zip_path(app.settings.data_dir, f"job-{job_id}")
             added = 0
+            dups = app.batches.rerun_duplicates(job_id)
             try:
                 with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                     for tid in job.get("template_ids", []):
                         video = out / f"{tid}.mp4"
                         if video.is_file():
-                            zf.write(video, f"{tid}.mp4")
+                            zf.write(video, f"{'CP-' if tid in dups else ''}{tid}.mp4")
                             added += 1
                     report = out / "report.csv"
                     if report.is_file():

@@ -355,6 +355,14 @@
               <button id="batch-archive-download" class="quiet btn-sm batch-archive-download hidden" type="button" title="下载款号、提示词、提示词历史与全部参考图的永久档案">下载档案（ZIP）</button>
               <label class="field batch-filter-field">状态<select id="batch-item-filter"><option value="all" selected>全部</option><option value="pending">待生产</option><option value="producing">生产中</option><option value="done">已完成</option><option value="failed">失败</option></select></label>
             </div>
+            <!-- 批次内快捷重跑：勾选下面的条目后直接重跑这些模板（不看原状态，已完成/失败都能再跑一次） -->
+            <div id="batch-rerun-bar" class="batch-rerun-bar hidden">
+              <span id="batch-rerun-count" class="muted">未选条目</span>
+              <button id="batch-rerun-all" class="quiet btn-sm" type="button" title="全选当前清单里能重跑的条目（生产中、云端已出片只是下载失败的除外）">全选可重跑</button>
+              <button id="batch-rerun-clear" class="quiet btn-sm" type="button">清空</button>
+              <button id="batch-rerun-apply" class="primary btn-sm" type="button" disabled>重跑选中</button>
+              <span id="batch-rerun-hint" class="muted">勾选条目即可重跑所选模板；重跑会重新提交、再次计费</span>
+            </div>
             <div id="batch-item-list" class="batch-item-list"></div>
             <div class="batch-more"><button id="batch-items-more" class="quiet hidden" type="button">加载更多条目</button></div>
           </article>

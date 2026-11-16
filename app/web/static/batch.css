@@ -279,10 +279,25 @@
 .batch-filter-field{margin:0;flex:none;font-size:12px}
 .batch-filter-field select{min-height:32px}
 
+/* ---------- 批次内快捷重跑：勾选条目 → 直接重跑所选模板 ----------
+   放在清单头上方一行，勾选状态按 template_id 记在内存里，4 秒轮询重建 DOM 也不会丢。 */
+.batch-rerun-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px;padding:7px 10px;border:1px dashed var(--line-strong);border-radius:8px;background:color-mix(in srgb,var(--bg) 55%,white)}
+.batch-rerun-bar .quiet,.batch-rerun-bar .primary{min-height:30px;padding:3px 12px;font-size:12px}
+.batch-rerun-bar #batch-rerun-count{font-size:12px;color:var(--ink)}
+.batch-rerun-bar #batch-rerun-hint{font-size:11.5px}
+.batch-rerun-bar .primary{margin-left:2px}
+
 /* ---------- 清单条目：宫格视频卡 ---------- */
 .batch-item-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
 .batch-item-list > .empty{grid-column:1/-1}
-.batch-item-card{display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-left:3px solid var(--line);border-radius:8px;background:var(--paper);overflow:hidden}
+.batch-item-card{position:relative;display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-left:3px solid var(--line);border-radius:8px;background:var(--paper);overflow:hidden}
+/* 勾选态：整卡描边，和左侧状态色不冲突（状态仍按 data-state 着色） */
+.batch-item-card.is-picked{outline:2px solid var(--blue);outline-offset:-2px}
+/* 勾选框浮在媒体区右上角，不占卡片布局；producing / 下载失败的条目不给勾 */
+.batch-item-pick{position:absolute;top:6px;right:6px;z-index:2;display:flex;align-items:center;gap:4px;padding:2px 6px;border-radius:6px;background:rgba(15,30,60,.62);color:#fff;font-size:11px;line-height:1;cursor:pointer;user-select:none}
+.batch-item-pick input{width:14px;height:14px;margin:0;accent-color:#fff;cursor:pointer}
+.batch-item-pick.is-off{opacity:.55;cursor:not-allowed}
+.batch-item-pick.is-off input{cursor:not-allowed}
 .batch-item-card[data-state="done"]{border-left-color:var(--green)}
 .batch-item-card[data-state="failed"]{border-left-color:var(--red)}
 .batch-item-card[data-state="producing"]{border-left-color:var(--blue)}

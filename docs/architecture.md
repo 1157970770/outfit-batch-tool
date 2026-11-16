@@ -37,7 +37,7 @@ python run_web.py
 | `app/web/cli.py` | 190 | 命令行：初始化、增删账号、自检、启动 | `main()` |
 | `app/web/server.py` | 1696 | 路由、鉴权、静态文件、CSV/ZIP/视频下载 | `WebApplication`、`make_handler`、`serve` |
 | `app/web/jobs.py` | 800 | 任务队列、调度、事件回写、用量统计 | `JobManager.create/_dispatch/_run_job` |
-| `app/web/batches.py` | 1641 | 批次生命周期、候选筛选、草稿清单、锁定、多轮生产、历史分组 | `BatchManager.create/candidates/selection/lock/produce` |
+| `app/web/batches.py` | 1641 | 批次生命周期、候选筛选、草稿清单、锁定、多轮生产、勾选重跑、历史分组 | `BatchManager.create/candidates/selection/lock/produce/rerun` |
 | `app/web/templates.py` | 557 | 模板目录：标签工作簿 + 云端 manifest 交叉索引 | `TemplateCatalog` |
 | `app/web/settings.py` | 234 | 配置读取与上限裁剪、单价兜底 | `load_settings`、`WebSettings` |
 | `app/web/auth.py` | 95 | 密码哈希、HMAC 会话、登录限流 | `SessionSigner`、`LoginLimiter` |
@@ -106,6 +106,12 @@ POST /api/batches/<id>/lock       锁定这批清单；之后可反复生产
                                    （带 template_ids 仍兼容旧调用；不带则锁服务端草稿清单）
 POST /api/batches/<id>/produce    取前 N 条 pending → JobManager.create(batch_ref=...)
                                   一个批次可以跑多轮，直到 pending 耗尽
+POST /api/batches/<id>/retry-failed 重跑失败的 N 条（只取 state=failed，跳过下载失败的条目）
+POST /api/batches/<id>/rerun      批次内快捷重跑：body 传 template_ids[]，按模板号解析条目、
+                                  **不看原状态**（done/failed/pending 都能再提交），所以已完成的条目
+                                  也能重跑；跑完的轮次在 runs 里标 kind="rerun"。
+                                  拒绝 producing / 「云端已出片只是下载失败」的条目（后者只能复查补下载），
+                                  单次上限＝max_batch_run_items；批次关闭 409，跑着时有 active_job 409
 POST /api/batches/<id>/prompt     改提示词（分批生产阶段就地改）：运行中也能改，
                                   提交那一刻已快照进 job，所以只对下一轮生效；关闭后 409
 POST /api/batches/<id>/close      关闭批次（不可再生产）
@@ -328,8 +334,8 @@ archive/<款号>/<批次号>__<batch_id>/
 | GET | `/api/jobs/<id>` `/api/jobs/<id>/files/...` | 登录（限本人） | 详情 / 成片、报告 CSV、ZIP |
 | POST | `/api/jobs/<id>/cancel` `/retry` | 登录（限本人） | 取消 / 只重试失败项 |
 | GET/POST | `/api/batches` | 登录 | 批次列表 / 新建 |
-| GET/POST | `/api/batches/<id>[/...]` | 登录（限本人） | 详情、image、images（增删细节图）、candidates、selection（草稿清单）、lock、produce、retry-failed、close |
-| GET | `/api/batches/<id>/files.zip[?probe=1]` | 登录（限本人） | 整批打包下载，**仅大批量且非试跑的批次**；按 runs 收集每一轮成功视频、按场景去重保留最新。`?probe=1` 只回 `{count,batch_no,download_url}` 不落盘，供前端先确认再触发原生下载 |
+| GET/POST | `/api/batches/<id>[/...]` | 登录（限本人） | 详情、image、images（增删细节图）、candidates、selection（草稿清单）、lock、produce、retry-failed、rerun（勾选模板重跑）、close |
+| GET | `/api/batches/<id>/files.zip[?probe=1]` | 登录（限本人） | 整批打包下载，**仅大批量且非试跑的批次**；按 runs 收集每一轮成功视频，**不去重**（同一模板正常生产 + 勾选重跑的两版都给）。重跑版只有在该模板更早轮次已出过片时才加 `CP-` 前缀（重跑多次依次 `-2`/`-3`）；重跑里第一次补生产的条目用原名。`?probe=1` 只回 `{count,batch_no,download_url}` 不落盘，供前端先确认再触发原生下载 |
 | GET | `/api/batches/<id>/archive.zip[?probe=1]` | 登录（限本人） | 批次永久档案（款号/提示词/提示词历史/全部参考图/每轮快照/校验和）；`?probe=1` 只回 `{count,ready,size_bytes,batch_no,download_url}`，真实下载时补档并同步打包，发完删除临时 zip |
 | GET | `/api/history/groups[/<key>]` | 登录 | 历史分组 / 组内条目；`group_by=batch\|owner\|day`，`lane=small\|big` 按通道过滤；明细带 `scope` 保证与列表同口径，每条带 `record_id`（视频唯一 ID） |
 | GET | `/api/style-usage?top=` | 登录 | 款号已用模板账本（防重标记） |

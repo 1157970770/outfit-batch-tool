@@ -852,6 +852,57 @@ def main() -> int:
         assert batch2["failed"] == 0 and batch2["done"] == 5, batch2
         print("  ✓ retry-failed：5 条失败带原因，重跑后全部 done")
 
+        # ---------------- 4.55 rerun：按模板号勾选重跑（不看原状态，done 也能再跑）
+        rerun_path = f"/api/batches/{batch2['id']}/rerun"
+        done_items = [item for item in app.batches.batches[batch2["id"]]["items"]
+                      if item["state"] == "done"]
+        assert len(done_items) == 5, done_items
+        pick = [done_items[0]["template_id"], done_items[1]["template_id"]]
+        code, _, rerun = call(alice, base, rerun_path, "POST", {"template_ids": pick})
+        assert code == 201, (code, rerun)
+        assert body(rerun)["taken"] == 2, body(rerun)
+        # 重跑轮要能和正常生产分开：runs 里 kind=rerun，数量是勾选条数
+        last_run = body(rerun)["batch"]["runs"][-1]
+        assert last_run["kind"] == "rerun" and last_run["count"] == 2, last_run
+        # 单轮单 active_job：正在跑时再点必须 409
+        code, _, busy = call(alice, base, rerun_path, "POST", {"template_ids": pick})
+        assert code == 409, (code, busy)
+        wait_job(alice, base, body(rerun)["job"]["id"])
+        batch2 = wait_batch(alice, base, batch2["id"],
+                            lambda b: b["active_job_id"] == "" and b["producing"] == 0,
+                            label="重跑完成")
+        assert batch2["done"] == 5 and batch2["failed"] == 0, batch2
+        code, _, view2 = call(alice, base, f"/api/batches/{batch2['id']}")
+        assert body(view2)["batch"]["runs"][-1]["kind"] == "rerun", body(view2)["batch"]["runs"][-1]
+        print("  ✓ rerun：勾选 2 条已完成条目重跑 → 成功、轮次标 kind=rerun、跑时再点 409")
+
+        # 参数与权限边界：空选 / 超上限 / 不在清单 / 非 owner
+        code, _, empty_pick = call(alice, base, rerun_path, "POST", {"template_ids": []})
+        assert code == 400, (code, empty_pick)
+        too_many = [f"x{i}" for i in range(settings.max_batch_run_items + 1)]
+        code, _, over = call(alice, base, rerun_path, "POST", {"template_ids": too_many})
+        assert code == 400, (code, over)
+        code, _, missing_pick = call(alice, base, rerun_path, "POST",
+                                    {"template_ids": ["no-such-template"]})
+        assert code == 404, (code, missing_pick)
+        code, _, forbidden = call(bob, base, rerun_path, "POST", {"template_ids": pick})
+        assert code == 403, (code, forbidden)
+        print("  ✓ rerun 边界：空选 400、超上限 400、不在清单 404、非 owner 403")
+
+        # 云端已出片只是下载失败的条目：拒绝重跑（二次计费），只能「复查补下载」
+        with app.batches.mutex:
+            flagged = next(item for item in app.batches.batches[batch2["id"]]["items"]
+                           if item["template_id"] == pick[0])
+            flagged["download_failed"] = True
+        try:
+            code, _, dl_failed = call(alice, base, rerun_path, "POST", {"template_ids": [pick[0]]})
+            assert code == 409, (code, dl_failed)
+            assert "复查补下载" in body(dl_failed)["error"], body(dl_failed)
+        finally:
+            with app.batches.mutex:
+                flagged.pop("download_failed", None)
+        print("  ✓ rerun 拒绝「云端已出片、只是下载失败」的条目（提示复查补下载）")
+
         # ---------------- 4.6 草稿清单持久化：重启前建一个带 2 条的草稿
         code, _, created_sel = call(alice, base, "/api/batches", "POST", {
             "batch_no": "AW26-SEL", "prompt_id": prompt_id, "prompt": prompt_text,
@@ -926,7 +977,12 @@ def main() -> int:
         assert code == 409, (code, retry)                     # 没有失败项
         code, _, frozen = call(alice, base2, f"/api/batches/{batch_id}/prompt", "POST", {"prompt": "关闭后不能再改"})
         assert code == 409, (code, frozen)                    # 批次已关闭，提示词一并冻结
-        print("  ✓ 关闭后 409（produce / retry-failed / prompt），retry-failed 无失败项也 409")
+        closed_item = next(item for item in app2.batches.batches[batch_id]["items"]
+                           if item["state"] == "done")
+        code, _, no_rerun = call(alice, base2, f"/api/batches/{batch_id}/rerun", "POST",
+                                 {"template_ids": [closed_item["template_id"]]})
+        assert code == 409, (code, no_rerun)                  # 关闭后也不能再重跑
+        print("  ✓ 关闭后 409（produce / retry-failed / prompt / rerun），retry-failed 无失败项也 409")
 
         # ---------------- 6. 删除批次：DELETE /api/batches/{id}
         state_dir = Path(settings2.data_dir)

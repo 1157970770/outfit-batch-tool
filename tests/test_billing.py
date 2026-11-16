@@ -260,7 +260,8 @@ def test_start_run_writes_marker_before_create():
     manager._save = always_fail
     try:
         manager._start_run(batch, {"username": "alice", "role": "user"},
-                           ("pending",), 20, "没有待生产的条目")
+                           [item for item in batch["items"] if item.get("state") == "pending"],
+                           20, "没有待生产的条目")
         raise AssertionError("写盘失败必须直接报错")
     except BatchError as exc:
         assert "没有创建任务" in str(exc), str(exc)
@@ -288,7 +289,8 @@ def test_start_run_recovers_when_save_fails_after_create():
     manager._save = flaky_save
     try:
         manager._start_run(batch, {"username": "alice", "role": "user"},
-                           ("pending",), 20, "没有待生产的条目")
+                           [item for item in batch["items"] if item.get("state") == "pending"],
+                           20, "没有待生产的条目")
         raise AssertionError("写盘失败必须报错，不能让前端以为生产成功")
     except BatchError as exc:
         assert "任务已创建" in str(exc), str(exc)
