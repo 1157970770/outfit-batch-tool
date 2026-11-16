@@ -3116,6 +3116,30 @@
     body.replaceChildren();
     if (!detail) { body.append(el('p', 'muted', '正在加载明细…')); return; }
     if (!detail.items.length) { body.append(el('div', 'empty', '这一组没有明细。')); return; }
+    // 后端会直接下发 run_kind / rerun_of；老后端（或还没重启的进程）没有这两个字段时，
+    // 从本组轮次条里的 job_id → kind 自己算，保证重跑标记不会因为没重启就消失。
+    const kindByJob = new Map();
+    const rerunNos = new Set();
+    (detail.runs || []).forEach(run => {
+      const kind = txt(run.kind) === 'rerun' ? 'rerun' : 'produce';
+      if (txt(run.job_id)) kindByJob.set(txt(run.job_id), kind);
+      if (kind === 'rerun' && num(run.no)) rerunNos.add(num(run.no));
+    });
+    if (kindByJob.size) {
+      for (const item of detail.items) {
+        const kind = txt(item.run_kind) || kindByJob.get(txt(item.job_id)) || '';
+        if (kind) item.run_kind = kind;
+        if (!Array.isArray(item.rerun_nos)) {
+          const nos = (Array.isArray(item.run_nos) ? item.run_nos : []).filter(no => rerunNos.has(num(no)));
+          item.rerun_nos = nos;
+          if (kind === 'rerun' && !num(item.rerun_of)) {
+            const earlier = (Array.isArray(item.run_nos) ? item.run_nos : [])
+              .map(no => num(no)).filter(no => no && no < num(item.run_no));
+            item.rerun_of = earlier.length ? Math.min(...earlier) : 0;
+          }
+        }
+      }
+    }
     // 只生产过一轮的批次不必多一条轮次条：那只是把「第 1/1 批」重复一遍。
     if (detail.runs.length > 1 || detail.runs.some(run => run.prompt_changed)) {
       body.append(runStrip(detail.runs));
