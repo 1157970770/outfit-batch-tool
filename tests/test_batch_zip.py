@@ -286,7 +286,12 @@ def main() -> int:
         code, headers, _ = call(alice_op, base, "/api/jobs/jobRerun3/download/007")
         disp = urllib.parse.unquote(headers.get("Content-Disposition") or "")
         assert code == 200 and "CP-" not in disp, "首次补生产不该加 CP：" + disp
-        print("  ✓ 单条下载：已有原片的重跑版带 CP，正常轮次与首次补生产不带")
+        # 大批量生产页的「成片预览」用 <video src>，带不了 X-Playback 头，改走 ?play=1 内联。
+        code, headers, _ = call(alice_op, base, "/api/jobs/jobOld/download/006?play=1")
+        assert code == 200 and "inline" in (headers.get("Content-Disposition") or ""), headers
+        code, headers, _ = call(alice_op, base, "/api/jobs/jobOld/download/006")
+        assert code == 200 and "attachment" in (headers.get("Content-Disposition") or ""), headers
+        print("  ✓ 单条下载：已有原片的重跑版带 CP，正常轮次与首次补生产不带；?play=1 内联预览")
 
         # ---------- 异步打包：POST 建任务 → 轮询状态 → 下载成品
         code, _, raw = call(alice_op, base, "/api/batches/B1/files.zip/jobs", "POST", {})

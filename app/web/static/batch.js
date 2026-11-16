@@ -2331,10 +2331,12 @@
     more.classList.toggle('hidden', rest === 0);
     more.textContent = `加载更多条目（还有 ${rest} 条）`;
   }
-  /* ---------- 清单条目：悬浮预览 ----------
+  /* ---------- 清单条目：悬浮预览「已生产的成片」 ----------
      卡片保持原大小与排布，播放改成悬浮小窗：悬停媒体区 250ms 后出现，
-     离开/滚动即停。全页只有一个悬浮播放器，src 用完即清，不会多路并发拉流。 */
-  const hoverPreview = { box: null, video: null, note: null, timer: null, tid: '' };
+     离开/滚动即停。全页只有一个悬浮播放器，src 用完即清，不会多路并发拉流。
+     预览源只认这条条目自己已经生成好的视频（?play=1 走内联播放）；
+     还没生产的条目没有成片，就干脆不给悬浮预览，也不再拿模板视频凑数。 */
+  const hoverPreview = { box: null, video: null, note: null, timer: null, key: '' };
 
   function ensureHoverPreview() {
     if (hoverPreview.box) return;
@@ -2363,21 +2365,21 @@
     if (video.load) video.load();
     box.classList.add('hidden');
     hoverPreview.note.classList.add('hidden');
-    hoverPreview.tid = '';
+    hoverPreview.key = '';
   }
 
-  function showHoverPreview(media, tid, name) {
-    if (!tid) return;
+  function showHoverPreview(media, url, name) {
+    if (!url) return;
     ensureHoverPreview();
-    if (hoverPreview.tid === tid && !hoverPreview.box.classList.contains('hidden')) return;
+    if (hoverPreview.key === url && !hoverPreview.box.classList.contains('hidden')) return;
     hideHoverPreview();
-    hoverPreview.tid = tid;
+    hoverPreview.key = url;
     const box = hoverPreview.box;
     const video = hoverPreview.video;
     const note = hoverPreview.note;
-    video.setAttribute('aria-label', `${name} 悬浮预览`);
+    video.setAttribute('aria-label', `${name} 成片预览`);
     video.onerror = () => {
-      note.textContent = '无法预览：素材未上传到云端，或视频是 H.265 编码（浏览器不支持）';
+      note.textContent = '无法预览：视频还没落到本机，或文件已被清理（重跑后请稍等片刻）';
       note.classList.remove('hidden');
     };
     // 摆位：贴着媒体区，默认在其上方放不下就换到下方，左右不出视口
@@ -2392,18 +2394,26 @@
     box.style.top = `${Math.round(top)}px`;
     box.style.width = `${width}px`;
     box.classList.remove('hidden');
-    video.src = `/api/templates/${encodeURIComponent(tid)}/preview`;
+    video.src = url;
     const promise = video.play();
     if (promise && typeof promise.catch === 'function') promise.catch(() => { /* 静音被拦的概率极低，移开再悬停即可 */ });
   }
 
-  function scheduleHoverPreview(media, tid, name) {
-    if (!tid) return;
+  function scheduleHoverPreview(media, url, name) {
+    if (!url) return;
     if (hoverPreview.timer) clearTimeout(hoverPreview.timer);
     hoverPreview.timer = setTimeout(() => {
       hoverPreview.timer = null;
-      showHoverPreview(media, tid, name);
+      showHoverPreview(media, url, name);
     }, 250);
+  }
+
+  /** 这条条目已生产成片的预览地址；没有成片（待生产/生产中/下载失败）返回空串。 */
+  function producedPreviewUrl(item, tid) {
+    if (!tid || (txt(item.state) || 'pending') !== 'done' || item.download_failed) return '';
+    const jobId = txt(item.job_id);
+    if (!jobId) return '';
+    return `/api/jobs/${encodeURIComponent(jobId)}/download/${encodeURIComponent(tid)}?play=1`;
   }
 
   function itemCard(item) {
@@ -2431,16 +2441,24 @@
     pick.append(pickBox);
 
     const media = el('div', 'batch-item-media');
-    if (tid) {
-      // ▶ 只做视觉提示，不再可点：悬停媒体区 250ms 自动浮出预览小窗
+    const previewUrl = producedPreviewUrl(item, tid);
+    if (previewUrl) {
+      // ▶ 只做视觉提示，不再可点：悬停媒体区 250ms 自动浮出「成片」预览小窗
       const play = el('button', 'batch-item-play', '▶');
       play.type = 'button';
       play.tabIndex = -1;
       play.setAttribute('aria-hidden', 'true');
-      play.title = '悬停在此处自动预览';
+      play.title = '悬停在此处预览这条已生产的视频';
       media.append(play);
-      media.addEventListener('mouseenter', () => scheduleHoverPreview(media, tid, name));
+      media.addEventListener('mouseenter', () => scheduleHoverPreview(media, previewUrl, name));
       media.addEventListener('mouseleave', hideHoverPreview);
+    } else if (tid) {
+      // 没有成片就不预览（模板视频不再当代替），只用一个短标签说明为什么没得看
+      const why = state === 'producing' ? '生产中，出片后可预览'
+        : state === 'failed' ? '这一条没出片'
+        : item.download_failed ? '成片在云端，待补下载'
+        : '待生产';
+      media.append(el('span', 'batch-item-media-note', why));
     } else {
       media.append(el('span', 'batch-item-media-note', '无素材编号'));
     }

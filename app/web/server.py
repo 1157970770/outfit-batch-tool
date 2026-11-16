@@ -929,7 +929,8 @@ def make_handler(app: WebApplication):
                 if len(parts) == 4 and parts[3] == "report.csv":
                     return self._job_report(parts[2], user)
                 if len(parts) == 5 and parts[3] == "download":
-                    return self._job_download(parts[2], parts[4], user)
+                    return self._job_download(parts[2], parts[4], user,
+                                              urllib.parse.parse_qs(parsed.query))
                 if len(parts) == 4 and parts[3] == "files.zip":
                     return self._job_zip(parts[2], user)
                 if len(parts) == 3:
@@ -2516,7 +2517,7 @@ def make_handler(app: WebApplication):
                 return self._error("报告暂不可下载。", 404)
             return self._send_file(path, "text/csv; charset=utf-8", f"{job_id}-report.csv")
 
-        def _job_download(self, job_id, template_id, user):
+        def _job_download(self, job_id, template_id, user, query=None):
             job = self._authorized_job(job_id, user)
             if not job:
                 return self._error("找不到该任务。", 404)
@@ -2529,8 +2530,11 @@ def make_handler(app: WebApplication):
                 return self._error("视频还没有生成完成。", 404)
             # 只有「已有原片」的重跑版才加 CP 前缀：第一次补生产的条目照常用原名。
             cp = "CP-" if template_id in app.batches.rerun_duplicates(job_id) else ""
+            # ?play=1 给 <video src> 用：媒体元素没法带 X-Playback 头，靠查询参数切成内联。
+            inline = (self.headers.get("X-Playback") == "1"
+                      or (query or {}).get("play") == ["1"])
             return self._send_file(path, "video/mp4", f"{job_id}-{cp}{template_id}.mp4",
-                                   inline=self.headers.get("X-Playback") == "1")
+                                   inline=inline)
 
         def _job_zip(self, job_id, user):
             job = self._authorized_job(job_id, user)
