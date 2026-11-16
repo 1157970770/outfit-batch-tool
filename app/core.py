@@ -11,6 +11,7 @@ API 协议在 app/wan_api.py（官方 DashScope / 旧 RunningHub 双通道），
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import http.client
 import json
@@ -242,15 +243,76 @@ def status_counts(records) -> dict:
     return counts
 
 
+# 建连阶段就失败的网络错误：TCP/TLS 还没建起来，请求一个字节都没发出去。
+# 这些措辞来自 Python ssl / socket / urllib，判断依据是「请求有没有可能到达服务端」。
+# 注意：**不能**把 "EOF occurred in violation of protocol"（UNEXPECTED_EOF）列进来——
+# 它可能发生在请求体已发出、服务端已建任务之后，重试会二次计费。
+_UNSENT_HINTS = (
+    "handshake operation timed out",
+    "connection refused",
+    "connection timed out",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "getaddrinfo failed",
+    "no route to host",
+    "network is unreachable",
+)
+
+
+def submit_definitely_not_sent(exc: WanError) -> bool:
+    """提交阶段的错误是否「明确没送达云端」。
+
+    只有建连阶段（DNS / TCP / TLS 握手）就失败的才算：这类请求不可能在云端建任务，
+    自动重试是安全的，不会出两条视频、扣两次钱。读响应阶段的 EOF / 超时一律不算。
+    """
+    if exc.http_status:
+        return False
+    if exc.category not in ("network", "timeout"):
+        return False
+    text = str(exc.message or "").lower()
+    return any(hint in text for hint in _UNSENT_HINTS)
+
+
 def submit_outcome_unknown(exc: WanError) -> bool:
     """提交阶段的错误里，哪些「可能已经在云端建了任务」。
 
     4xx 是服务端明确拒绝（参数/鉴权/限流），一定没建任务，可以安全重试；
-    5xx 与网络中断说明请求可能已送达，云端可能已经建任务并开始计费。
+    明确没送达的建连失败（见 submit_definitely_not_sent）同理，可以安全重试；
+    其余 5xx 与网络中断说明请求可能已送达，云端可能已经建任务并开始计费。
     """
     if exc.http_status >= 500:
         return True
+    if submit_definitely_not_sent(exc):
+        return False
     return exc.category in ("network", "timeout") and not exc.http_status
+
+
+class SubmitThrottle:
+    """提交闸门：同时最多 max_parallel 条提交，相邻两次至少隔 min_interval 秒。
+
+    起因（2026-11-16）：一个批次 20 条模板在同一秒里各建一个 TLS 连接去 POST，
+    前 10 条拿到 taskId，后 10 条被对端用 EOF / 握手超时掐断，全部落成
+    「提交结果未知」。把提交铺开即可从源头消掉这类并发建连失败，
+    生成与轮询链路完全不受影响。
+    """
+
+    def __init__(self, max_parallel: int = 6, min_interval: float = 0.2):
+        self._sem = threading.Semaphore(max(1, min(50, int(max_parallel or 6))))
+        self._interval = max(0.0, float(min_interval or 0.0))
+        self._lock = threading.Lock()
+        self._next_at = 0.0
+
+    @contextlib.contextmanager
+    def slot(self):
+        with self._sem:
+            with self._lock:
+                now = time.monotonic()
+                wait = self._next_at - now
+                if wait > 0:
+                    time.sleep(wait)
+                    now = time.monotonic()
+                self._next_at = now + self._interval
+            yield
 
 
 def _as_seconds(value) -> float | None:
@@ -337,6 +399,10 @@ class BatchSpec:
     duration: str | int | None = None
     aspect_ratio: str | None = None
     concurrency: int = 3
+    # 提交闸门：同时最多几条在提交、相邻两次提交最少隔几秒（见 SubmitThrottle）。
+    # 0/None 会被钳成默认值；只影响提交节奏，不影响生成与轮询。
+    submit_max_parallel: int = 6
+    submit_min_interval: float = 0.2
     poll_interval: float = 15.0
     poll_timeout: int = 1800
     expect_seconds: float = 7.0
@@ -444,6 +510,9 @@ class BatchRunner:
         self._upload_lock = threading.Lock()
         self._save_lock = threading.Lock()
         self._media_cache: dict = {}
+        self._submit_throttle = SubmitThrottle(
+            spec.submit_max_parallel, spec.submit_min_interval,
+        )
         self._client = WanClient(self._wan_config())
         # 本地目录后端只用于测试/离线演练，签名出来是 file://，官方拉不到；
         # 这种场景直接走 Base64，避免把 file:// 塞进请求体。
@@ -458,6 +527,17 @@ class BatchRunner:
             )
             if remote_storage else None
         )
+
+    def _submit_gate(self) -> SubmitThrottle:
+        """取提交闸门；object.__new__ 构造的 runner（测试/特殊路径）没走 __init__ 时惰性补一个。"""
+        gate = getattr(self, "_submit_throttle", None)
+        if gate is None:
+            gate = SubmitThrottle(
+                getattr(self.spec, "submit_max_parallel", 6),
+                getattr(self.spec, "submit_min_interval", 0.2),
+            )
+            self._submit_throttle = gate
+        return gate
 
     def _wan_config(self) -> WanConfig:
         spec = self.spec
@@ -853,14 +933,35 @@ class BatchRunner:
                 on_status=lambda status: self.log(f"[{tid}] {status}"),
                 should_stop=self.stop_event.is_set,
             )
-        try:
-            self._note_egress(tid)   # 只记账：提交那一刻，素材才真正被万相拉取
-            resp = self._client.submit(wire)
-        except WanError as exc:
-            # 请求可能已送达云端：结果未知，既不能当失败重试，也不能当没花钱。
-            if submit_outcome_unknown(exc):
-                raise SubmitUnknown(str(exc)) from None
-            raise
+        # 只记账：提交那一刻，素材才真正被万相拉取。重试不重复记。
+        self._note_egress(tid)
+        submit_attempts = 3          # 首次 + 2 次重试，只重试「明确没送达」的错误
+        resp = None
+        for attempt in range(submit_attempts):
+            try:
+                # 提交闸门：并发建连上限 + 最小提交间隔，避免大批量同时打满 TLS 连接。
+                with self._submit_gate().slot():
+                    resp = self._client.submit(wire)
+                break
+            except WanError as exc:
+                retryable = (
+                    submit_definitely_not_sent(exc)
+                    and attempt < submit_attempts - 1
+                    and not self.stop_event.is_set()
+                )
+                if retryable:
+                    delay = 2.0 * (2 ** attempt)
+                    self.log(
+                        f"[{tid}] 提交未送达（{exc.message}），{delay:g} 秒后重试"
+                        f"（{attempt + 1}/{submit_attempts - 1}）"
+                    )
+                    time.sleep(delay)
+                    continue
+                # 请求可能已送达云端：结果未知，既不能当失败重试，也不能当没花钱。
+                if submit_outcome_unknown(exc):
+                    raise SubmitUnknown(str(exc)) from None
+                raise
+        assert resp is not None
         rec["task_id"] = resp.task_id
         rec["request_id"] = resp.request_id
         rec["submitted_at"] = time.strftime("%Y-%m-%d %H:%M:%S")

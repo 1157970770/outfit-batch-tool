@@ -108,6 +108,10 @@ def from_remote(remote: dict, output_root: str | Path) -> dict:
         "WAN_QUERY_RPS": _positive_number(wan.get("query_rps")),
         "WAN_MAX_INFLIGHT": _positive_number(wan.get("max_inflight")),
         "WAN_QUERY_QPS": float(wan.get("query_qps") or 10),
+        # 提交闸门（2026-11-16 起）：同时最多几条在提交、相邻两次最少隔多少毫秒。
+        # 给 0 / null 时用默认值（6 条 / 200ms）。只影响提交节奏，不影响生成与轮询。
+        "WAN_SUBMIT_MAX_PARALLEL": int(wan.get("submit_max_parallel") or 6),
+        "WAN_SUBMIT_MIN_INTERVAL_MS": int(wan.get("submit_min_interval_ms") or 200),
         "WAN_PRICE_PER_SECOND": _price_map(wan.get("price_per_second")),
         "NOTICE": str(remote.get("notice") or "").strip(),
     }

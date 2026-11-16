@@ -43,6 +43,7 @@ REQUIRED = [
     "test_resume",
     "test_timeout_recheck",
     "test_billing",
+    "test_submit_guard",
     "test_data_mirror",
     "test_web_hardening",
     "test_batch5",
@@ -59,6 +60,7 @@ REQUIRED = [
     "test_archive_zip",
     "test_batch_archive",
     "test_manifest_recovery",
+    "test_style_board",
 ]
 OPTIONAL: list[str] = []
 PER_SUITE_TIMEOUT = 900                  # 单套 15 分钟

@@ -20,7 +20,9 @@
     },
     "query_rpm": 250,
     "max_inflight": 100,
-    "query_rps": 15
+    "query_rps": 15,
+    "submit_max_parallel": 6,
+    "submit_min_interval_ms": 200
   },
   "rh_api_key": "",
   "manifest_url": "",

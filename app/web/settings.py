@@ -57,6 +57,10 @@ class WebSettings:
     imagegen: dict = field(default_factory=dict)
     imagegen_file: Path | None = None
     imagegen_error: str = ""
+    # 款号定妆图对照表的数据源（web.json 的 `style_board_data_root`）：设计区把它指向
+    # 运行区的生产 web-data，页面只读、不写源目录；缺省就是本实例的 data_dir。
+    style_board_root: Path | None = None
+    style_board_error: str = ""
 
     @property
     def users(self) -> dict:
@@ -176,6 +180,24 @@ class WebSettings:
         return max(1, min(MAX_CONCURRENCY_CAP, value))
 
     @property
+    def submit_max_parallel(self) -> int:
+        """提交闸门：同时最多几条在提交，读 WAN_SUBMIT_MAX_PARALLEL，钳在 1–20。"""
+        try:
+            value = int(self.config.get("WAN_SUBMIT_MAX_PARALLEL") or 6)
+        except (TypeError, ValueError):
+            value = 6
+        return max(1, min(20, value))
+
+    @property
+    def submit_min_interval(self) -> float:
+        """提交闸门：相邻两次提交的最小间隔（秒），读 WAN_SUBMIT_MIN_INTERVAL_MS。"""
+        try:
+            value = float(self.config.get("WAN_SUBMIT_MIN_INTERVAL_MS") or 200)
+        except (TypeError, ValueError):
+            value = 200.0
+        return max(0.0, min(5000.0, value)) / 1000.0
+
+    @property
     def max_batch_items(self) -> int:
         """一个批次锁定清单的条目上限。"""
         try:
@@ -258,6 +280,23 @@ def resolve_tag_store_path(web: dict, base: Path, data_dir: Path, *,
         path = Path(str(raw)).expanduser()
         return path if path.is_absolute() else Path(base) / path
     return (Path(data_dir) / "template_tags.json") if use_default else None
+
+
+def _resolve_style_board_root(web: dict, base: Path, data_dir: Path) -> tuple[Path, str]:
+    """款号定妆图对照表的数据源：web.json 的 `style_board_data_root`，缺省 = 本实例数据根。
+
+    设计区用它指向运行区的生产 web-data（只读）；配错/目录不在时回退到本实例，
+    并把原因带到页面顶部，而不是让整页 500。
+    """
+    raw = str(web.get("style_board_data_root") or "").strip()
+    if not raw:
+        return data_dir, ""
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = Path(base) / path
+    if not (path / "batches").is_dir():
+        return data_dir, f"配置的对照表数据源不可用（{path}），已回退到本实例数据。"
+    return path, ""
 
 
 def _read_overlay(path: Path) -> list[dict]:
@@ -377,6 +416,7 @@ def load_settings(*, base_dir: str | Path | None = None,
         templates_error = "" if manifest_items else (manifest_error or "服务端没有配置模板清单")
     if tag_source == "store" and tag_store_error:
         templates_error = ""  # 已回退到有效来源，不把旧错误顶到前台
+    style_board_root, style_board_error = _resolve_style_board_root(web, base, data_dir)
     return WebSettings(base, web_path, api_path, data_dir, cfg, web, templates,
                        templates_error, tag_workbook_path, tag_workbook_info,
                        tag_store_path=tag_store_path, tag_store=tag_store,
@@ -389,4 +429,6 @@ def load_settings(*, base_dir: str | Path | None = None,
                        dev_mode=appconfig.truthy(web.get("dev_mode")),
                        imagegen=imagegen_cfg,
                        imagegen_file=imagegen_path,
-                       imagegen_error=imagegen_error)
+                       imagegen_error=imagegen_error,
+                       style_board_root=style_board_root,
+                       style_board_error=style_board_error)

@@ -44,7 +44,7 @@
   // 首屏占位在 session 判定后立刻撤掉，登录页/主界面才有机会显示
   function hideBoot() { const el = $('boot-view'); if (el) el.classList.add('hidden'); }
   function showLogin() { hideBoot(); $('app-view').classList.add('hidden'); $('login-view').classList.remove('hidden'); state.user = null; state.showAll = false; clearInterval(state.timer); }
-  function showApp() { hideBoot(); $('login-view').classList.add('hidden'); $('app-view').classList.remove('hidden'); state.showAll = false; state.ownerFilter = ''; $('owner-filter').value = ''; $('owner-filter').classList.add('hidden'); $('jobs-heading').textContent = '历史任务'; $('scope-toggle').textContent = '查看全部用户'; $('welcome-user').textContent = state.user.username; $('admin-tab').classList.toggle('hidden', state.user.role !== 'admin'); $('scope-toggle').classList.toggle('hidden', state.user.role !== 'admin'); restoreView(); }
+  function showApp() { hideBoot(); $('login-view').classList.add('hidden'); $('app-view').classList.remove('hidden'); state.showAll = false; state.ownerFilter = ''; $('owner-filter').value = ''; $('owner-filter').classList.add('hidden'); $('jobs-heading').textContent = '历史任务'; $('scope-toggle').textContent = '查看全部用户'; $('welcome-user').textContent = state.user.username; $('admin-tab').classList.toggle('hidden', state.user.role !== 'admin'); $('styleboard-tab').classList.toggle('hidden', state.user.role !== 'admin'); $('scope-toggle').classList.toggle('hidden', state.user.role !== 'admin'); restoreView(); }
   // 管理员"查看全部"时的账户维度：scope=all 再加 owner 过滤，普通账号永远只看自己。
   function scopeQuery() {
     if (!(state.user && state.user.role === 'admin' && state.showAll)) return 'mine';
@@ -92,6 +92,7 @@
     if (id === 'ps-view' && window.PsUI) window.PsUI.enter();
     if (id === 'imagegen-view' && window.ImageGenUI) window.ImageGenUI.enter();
     if (id === 'videogen-view' && window.VideoGenUI) window.VideoGenUI.enter();
+    if (id === 'styleboard-view' && window.StyleBoardUI) window.StyleBoardUI.enter();
     if (id !== 'canvas-view' && window.CanvasUI) window.CanvasUI.leave();
     if (id === 'canvas-view' && window.CanvasUI) window.CanvasUI.enter();
   }
@@ -100,7 +101,7 @@
   function restoreView() {
     let saved = '';
     try { saved = localStorage.getItem(VIEW_KEY) || ''; } catch (_) { return; }
-    if (!['create-view', 'history-view', 'admin-view', 'tag-view', 'material-view', 'ps-view', 'imagegen-view', 'videogen-view', 'canvas-view'].includes(saved)) return;
+    if (!['create-view', 'history-view', 'admin-view', 'tag-view', 'material-view', 'ps-view', 'imagegen-view', 'videogen-view', 'styleboard-view', 'canvas-view'].includes(saved)) return;
     const tab = document.querySelector(`.tab[data-view="${saved}"]`);
     if (!tab || tab.classList.contains('hidden')) return;
     if (!document.getElementById(saved)) return;

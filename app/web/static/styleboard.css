@@ -1,0 +1,238 @@
+/* ============================================================
+   款号定妆图对照表（styleboard.js）
+   · 一张密排表：款号按组合并，一行一个批次；提示词可展开/复制
+   · 图片点击放大；打印时自动去掉导航与工具栏，只留表格
+   ============================================================ */
+
+.sb-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin: 0 0 14px;
+}
+.sb-search {
+  flex: 1 1 280px;
+  min-width: 200px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  font-size: 13px;
+}
+.sb-search::placeholder { color: var(--muted); }
+.sb-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.sb-check input { width: 14px; height: 14px; accent-color: var(--blue); }
+#sb-stats { font-size: 12.5px; }
+
+.sb-board {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+  /* 行内图片按需加载，滚动容器在手机上也能横向滑 */
+  -webkit-overflow-scrolling: touch;
+}
+.sb-loading { margin: 0; padding: 28px 16px; text-align: center; font-size: 13px; }
+.sb-error { margin: 0; padding: 24px 16px; color: var(--red); font-size: 13px; }
+
+.sb-table {
+  width: 100%;
+  min-width: 1180px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: 13px;
+}
+.sb-table th,
+.sb-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+}
+.sb-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #fbfcfd;
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: .02em;
+  white-space: nowrap;
+}
+.sb-table tbody tr:hover td { background: #fcfdff; }
+.sb-table tbody tr:last-child td { border-bottom: 0; }
+
+.sb-col-style { width: 148px; }
+.sb-col-batch { width: 236px; }
+.sb-col-prompt { width: auto; }
+.sb-col-main { width: 156px; }
+.sb-col-detail { width: 236px; }
+
+/* 款号列吸左：横向滚动时不丢分组 */
+.sb-table th.sb-col-style,
+.sb-table td.sb-style {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--paper);
+  box-shadow: 1px 0 0 var(--line);
+}
+.sb-table th.sb-col-style { z-index: 3; background: #fbfcfd; }
+.sb-style-no {
+  display: block;
+  font-size: 14px;
+  font-weight: 680;
+  letter-spacing: -.01em;
+  word-break: break-all;
+}
+.sb-style-meta { display: block; margin-top: 4px; color: var(--muted); font-size: 11.5px; }
+
+.sb-batch-no {
+  font-weight: 620;
+  line-height: 1.45;
+  word-break: break-all;
+}
+.sb-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 5px 0 4px; }
+.sb-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #f7f8fa;
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.sb-chip-title { border-color: #cdd9f0; background: #f0f5ff; color: var(--blue-dark); }
+.sb-state-draft { border-color: #f0d9a8; background: #fff8e8; color: var(--amber); }
+.sb-state-locked { border-color: #c8dfd1; background: #eef8f2; color: var(--green); }
+.sb-state-closed { border-color: var(--line-strong); background: #f3f4f6; color: var(--muted); }
+.sb-meta { color: var(--muted); font-size: 11.5px; line-height: 1.6; }
+.sb-meta-quiet { color: #98a1ae; }
+
+.sb-prompt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.sb-prompt-body {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.62;
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
+.sb-prompt.sb-expanded .sb-prompt-body { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.sb-prompt-empty { color: var(--muted); }
+.sb-prompt-actions { display: flex; gap: 12px; margin-top: 6px; }
+.sb-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 600;
+}
+.sb-link:hover { text-decoration: underline; }
+
+.sb-figure { margin: 0; }
+.sb-figure img {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  cursor: zoom-in;
+  object-fit: contain;
+}
+.sb-main-figure img { max-height: 168px; }
+.sb-figure figcaption {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-missing { display: block; padding: 8px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); font-size: 11.5px; }
+
+.sb-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 8px; }
+.sb-thumb img { max-height: 96px; }
+.sb-thumb figcaption { font-size: 10.5px; }
+
+/* 图片放大 */
+.sb-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: rgba(16, 24, 40, .82);
+}
+.sb-lightbox figure { margin: 0; max-width: 92vw; max-height: 88vh; text-align: center; }
+.sb-lightbox img {
+  max-width: 92vw;
+  max-height: 82vh;
+  border-radius: var(--radius-md);
+  background: #fff;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .4);
+}
+.sb-lightbox figcaption { margin-top: 10px; color: #e7ebf2; font-size: 12.5px; word-break: break-all; }
+.sb-lb-close {
+  position: fixed;
+  top: 18px;
+  right: 22px;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .16);
+  color: #fff;
+  font-size: 22px;
+  line-height: 1;
+}
+.sb-lb-close:hover { background: rgba(255, 255, 255, .28); }
+body.sb-lightbox-open { overflow: hidden; }
+
+/* 窄屏：表格保持横向滚动，不把列挤成一条 */
+@media (max-width: 860px) {
+  .sb-toolbar { gap: 8px 12px; }
+  .sb-search { flex-basis: 100%; }
+  .sb-table { min-width: 1040px; }
+}
+
+/* 打印 / 导出 PDF：只留标题、统计和表格 */
+@media print {
+  @page { margin: 10mm; }
+  body { background: #fff; }
+  .topbar, .tabs, #notice, .sb-toolbar, .section-head .top-actions,
+  #sb-lightbox, #toast { display: none !important; }
+  .sb-board { border: 0; border-radius: 0; overflow: visible; }
+  .sb-table { min-width: 0; font-size: 10.5px; }
+  .sb-table th, .sb-table td { padding: 6px 8px; }
+  .sb-table tr { break-inside: avoid; page-break-inside: avoid; }
+  .sb-prompt-body { -webkit-line-clamp: unset; display: block; max-height: none; overflow: visible; }
+  .sb-prompt-actions, .sb-lb-close { display: none !important; }
+  .sb-main-figure img { max-height: 120px; }
+  .sb-thumb img { max-height: 70px; }
+}

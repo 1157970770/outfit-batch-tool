@@ -42,6 +42,13 @@
 `server/config.json` 是**真实 Key**——dev 提交 = 真实计费，且与生产共用 250 RPM / 100 在飞，别在生产高峰压测。
 切换前的完整生产数据归档在 `设计区\web-data-生产快照-20261106\`（只读兜底，运行区稳定一周后可删）。
 
+**一个例外：款号定妆图对照表读生产**（2026-11-16 起）。设计区 `server/web.json` 的
+`style_board_data_root` 指向 `D:/批量视频任务运行区/web-data`，所以 8766 的「款号定妆图
+对照表」tab 汇总的是**运行区全部生产批次**（款号 / 提示词 / 定妆图 + 细节图），不是 dev 那
+4 个测试批次。页面只读、不写源目录；图片走 `/api/style-board/image/<批次>/<n>` 直读批次
+JSON 里记的绝对路径，**不依赖** dev 的 uploads 联接。配错/目录不在时自动回退到本实例数据，
+页面顶部提示；运行区不配这个键，默认读自己的 `web-data`。实现见 `app/web/style_board.py`。
+
 **批次永久档案（2026-11-14 起）**：每个区的 `web-data/archive/` 各自一份，**不跟 `uploads` 联接走**。
 生产档案在 `运行区\web-data\archive\`，dev 档案在 `设计区\web-data-dev\archive\`；档案按
 `<款号>/<批次号>__<batch_id>/` 存款号、提示词历史、参考图副本与每轮快照。**删批次不会删档案**，
@@ -89,6 +96,7 @@ New-Item -ItemType Junction -Path 'D:\批量视频任务设计区\web-data-dev\u
 | 生图 | `app/imggen/` | 独立队列 + urllib 客户端，不占视频的在飞名额 |
 | 自由视频 | `app/videogen/` | 独立队列 + 独立记录；复用 `WanClient` 但与换装/模板/COS 归档链路无关 |
 | 批次档案 | `app/web/batch_archive.py` | 款号 / 提示词 / 参考图永久副本；删批次保留，见 [docs/batch-archive.md](docs/batch-archive.md) |
+| 款号定妆图对照表 | `app/web/style_board.py` | 只读汇总批次：款号 / 提示词 / 定妆图 + 细节图；设计区指向运行区生产数据 |
 
 ## 2. 三分钟跑起来
 
@@ -165,7 +173,7 @@ app/imggen/manager.py   ImageGenManager：任务落盘 + queue.Queue + N 个守�
 供外部程序查询；金额口径来自 `app/billing.py`（与 `usage_for()` 同源）。
 JSON 仍是唯一真源，镜像可删可重建，见 [docs/production-data.md](docs/production-data.md)。
 
-## 4. 八条硬约束（改代码前必须知道）
+## 4. 九条硬约束（改代码前必须知道）
 
 1. **全站只有一把 API Key**：`server/config.json → wan.api_key`，所有账户共用。
    历史上做过“每账户一把 Key”，已在 v0.4.0 全部移除，别再引入。
@@ -187,6 +195,11 @@ JSON 仍是唯一真源，镜像可删可重建，见 [docs/production-data.md](
    `delete` 只写 `deleted.json` 墓碑，不删档案，`uploads` 以后做 GC 也不影响它。
    删批次前必须先成功写档案，写失败返回 500 并取消删除，不许绕过这条硬闸门；
    要清理只能人工确认后按款号整目录备份/删除，别在代码里做自动回收。
+9. **提交有闸门，只有「明确没送达」才自动重试**：`app/core.py` 的 `SubmitThrottle` 默认同时最多 6 条
+   提交、相邻间隔 200ms（`wan.submit_max_parallel` / `wan.submit_min_interval_ms`），防止一个批次
+   在同一秒里建几十个 TLS 连接、被对端用 EOF/握手超时掐断（2026-11-16 事故：20 条挂 10 条）。
+   提交失败只对建连阶段错误（握手超时 / 连接被拒 / DNS，见 `submit_definitely_not_sent`）自动重试
+   2 次；`UNEXPECTED_EOF`、读超时、5xx 一律落 `unknown` 等人工核对，**别把它们加进安全重试白名单**。
 
 ## 5. 配置与数据放在哪
 
@@ -226,6 +239,7 @@ JSON 仍是唯一真源，镜像可删可重建，见 [docs/production-data.md](
 | 换模型 | `wan.model` | 例如换版本号；`duration`/`ratio` 约束要跟着核对 |
 | 换地域/业务空间 | `wan.base_url`、`wan.region` | 三者必须与 Key 同地域，否则鉴权失败 |
 | 换单价 | `wan.price_per_second` | 只影响管理端金额估算 |
+| 提交节奏 | `wan.submit_max_parallel` / `wan.submit_min_interval_ms` | 默认 6 条 / 200ms；批量大时可再调小并发、调大间隔 |
 
 改的是**运行区**的 `server/config.json`（生产配置在设计区只是副本）。改完重启生产：
 
@@ -249,9 +263,10 @@ python tests/test_batch_archive.py # 批次永久档案：落档 / 图片增删 
 python tests/test_imagegen.py    # 生图 tab：选项下发 / 参数校验 / 取图下载 / 权限 / 重启恢复
 python tests/test_videogen.py    # 自由视频 tab：选项 / 文生·图生·视频编辑 / 校验 / 权限 / 取消 / 删除
 python tests/test_data_mirror.py # 生产数据镜像：行数/路径、与 usage_for() 口径对平、脱敏、增量、坏库重建
+python tests/test_style_board.py # 款号定妆图对照表：分组口径 / 只读边界 / 权限 / 图片直读 / 配置回退
 ```
 
-`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频与数据镜像端到端（34 套，含 `test_path_relocate`、`test_manifest_recovery`），全部离线运行。
+`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频、数据镜像与款号对照表端到端（36 套，含 `test_style_board`、`test_path_relocate`、`test_manifest_recovery`、`test_submit_guard`），全部离线运行。
 
 > `test_manifest_recovery` 锁的是 2026-11-16 那次事故的三条防线：云端 manifest 拉取失败**不许清空**内存索引、
 > `web-data/manifest-cache.json` 缓存兜底、索引为空时后台自动重试自愈。改 `WebApplication._pull_manifest` /

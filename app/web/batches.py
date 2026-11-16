@@ -1814,7 +1814,11 @@ class BatchManager:
                 for template_id in ids:
                     run_nos_by_template.setdefault(template_id, []).append(view["no"])
             rows = []
-            for job in sorted(jobs, key=lambda item: item.get("created_at") or 0):
+            # 最新在上：明细与卡片（history_groups 按 last_at 倒序）保持同一口径。
+            # 以前这里正序，最新一条要「加载更多」翻到底才看得到；批次/试跑一多，
+            # 展开卡片看到的永远是最老的那几轮，与页面上「最近更新」的排序自相矛盾。
+            for job in sorted(jobs, key=lambda item: item.get("created_at") or 0,
+                              reverse=True):
                 job_owner = job.get("owner")
                 if user.get("role") != "admin" and job_owner != user.get("username"):
                     continue

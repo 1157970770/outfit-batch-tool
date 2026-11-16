@@ -119,3 +119,92 @@ git checkout ui-baseline-20261102 -- app/web/static/
 - 后端只加了两处：`/api/jobs` 支持 `lane` 与 `offset/limit` 并返回 `total`；分组结果带 `small_jobs`/`big_jobs`；
 - 只回退这一次：`git checkout ui-history-split-20261102 -- app/web/static/ app/web/server.py app/web/batches.py`
   （涉及后端，回退后需重启；仅回退界面可只 checkout `app/web/static/`）
+
+## 八、云端工作台增量层（2026-11-14，B 方向）
+
+本次采用用户选定的 **B｜云端工作台**：浅冷灰背景、天蓝强调色、左侧悬浮导航、不对称 Bento 小批量工作区，
+以及全站统一的卡片、表单、工具栏与记录列表。它不是在旧顶栏上再换一套颜色，而是通过增量 CSS/JS
+重组导航和工作区；现有业务 DOM id、事件绑定、接口、字段、权限、调度、数据目录和生产流程均不改。
+
+### 文件边界
+
+| 文件 | 作用 |
+| --- | --- |
+| `app/web/static/index.html` | 只增加同源模式脚本及现代层 CSS/JS 引用 |
+| `app/web/static/ui-mode.js` | 首屏前确定 `html[data-ui]`；URL 参数优先，其次本地存储，默认 `modern` |
+| `app/web/static/modern.css` | B 方向全部视觉与响应式覆盖，只在 `html[data-ui="modern"]` 下生效 |
+| `app/web/static/modern.js` | 侧栏 DOM 重组、导航可访问性、媒体懒加载与回顶；不调用业务接口 |
+
+原有 `style.css`、`batch.css`、`tag.css`、`ps.css`、`imagegen.css`、`videogen.css`、业务 JS 和画布资源继续保留。
+`modern.js` 在经典模式下不重组导航，只提供「新版」切换入口。服务端 CSP 禁止内联脚本，因此模式初始化必须继续
+使用同源外部 `ui-mode.js`，不要改回内联 `<script>`。
+
+> 上文 2026-11-02 的 Git 标签与离线快照是历史基线，不是本次 B 改版前另行创建的完整快照。
+> 本次即时保护方式是原文件保留 + 经典模式隔离；不要把历史标签描述成已经覆盖本次改版的快照。
+
+### 立即退回旧版（无需改文件、无需重启）
+
+任选一种：
+
+1. 新版顶栏点击「旧版」，或按 `Alt+M`；这会把 `outfit-ui-mode=classic` 写入本地存储，后续默认也使用旧版；
+2. 当前页 URL 加 `?ui=classic`，适合临时核对旧版，不改本地存储；
+3. 在旧版点击「新版」或按 `Alt+M` 可返回；URL `?ui=modern` 可临时预览新版。
+
+静态文件按请求读盘，切换后页面自动重载；手工还原文件后使用 `Ctrl+F5`，不需要重启网页服务。
+
+### 永久移除 B 增量层
+
+从 `index.html` 删除 `ui-mode.js`、`modern.css`、`modern.js` 三条引用即可恢复原有页面。
+`modern.css`、`modern.js`、`ui-mode.js` 是新增独立文件，之后可另行移除；不要为回滚覆盖或改写原有业务 CSS/JS。
+
+### 本次验证与未执行项
+
+- 已在开发版 `1280×960` 实测小批量、批次列表与筛选、历史、视频库、素材检索、PS、生图、自由视频、管理和画布；
+  修复了旧版高优先级宽度规则与画布全屏规则造成的溢出/遮挡，最终这些页面未出现横向溢出或新增控制台错误。
+- 已实测 `Alt+M` 与按钮双向切换：经典模式恢复原顶栏和静态导航，新版重新恢复悬浮侧栏。
+- 窄屏 CSS 已提供完整侧栏、折叠侧栏和横向导航断点，但本轮浏览器视口控制接口不可用，**未完成真实窄屏实测**。
+- 未运行 `tests/run_all.py`；未提交、未发布、未重启，也未修改生产运行区。
+
+## 九、V1 单屏 Studio 重构（2026-11-14）
+
+V1 按 `docs/ui-single-screen-9x16-v1.md` 实施。它不再加载 B 版 `modern.css`，避免继续继承悬浮卡片和 Bento
+布局；`modern.css` 文件仍保留作历史回退。导航重组与模式切换继续复用 `modern.js`，原始业务 CSS/JS 全部保留。
+
+### 文件与实现边界
+
+| 文件 | V1 职责 |
+| --- | --- |
+| `app/web/static/studio.css` | 仅在 `html[data-layout="studio"]` 生效；48px 顶栏、56px 工具轨道、单屏视图、内部滚动和各功能工作区 |
+| `app/web/static/studio.js` | 重组小批量既有 DOM；新增独立模板预览；同步原模板挑选状态；只在新版把自由视频默认比例设为 9:16 |
+| `app/web/static/ui-mode.js` | 除 `data-ui` 外设置 `data-layout=studio/classic`，仍在首屏前由同源外部脚本执行 |
+| `app/web/static/index.html` | 引用 Studio CSS/JS；不再引用 B 版 `modern.css` |
+| `app/web/static/modern.js` | 保留导航 DOM、模式按钮和 `Alt+M` 处理，不改业务接口 |
+
+小批量改为「大定妆图 / 大 9:16 模板预览 / 筛选与参数」三栏，细节图为 36px 缩略图带，提交条固定在底部。
+自动推荐模式的预览只展示候选，不写入 `state.picked`；手动挑选仍由原 `app.js` 维护，最多 3 个，预览接口仍为
+`/api/templates/<id>/preview`。提示词、款号、数量、画质、时长和提交字段均沿用原节点与事件。
+
+大批量候选、历史详情、视频库预览使用 9:16 检查器；生图和自由视频改为左结果区、右创作检查器；素材检索和画布
+使用剩余工作区；管理页只在视图内部滚动。自由视频所有比例选项保留，仅 V1 默认改为 9:16，经典版默认值不变。
+
+### 立即回退与恢复 B 版
+
+- 即时回退经典底版的方式不变：顶栏「旧版」、`Alt+M` 或 `?ui=classic`；返回 V1 用「新版」或 `?ui=modern`。
+- 若需恢复 B 云端工作台：从 `index.html` 删除 Studio CSS/JS 两条引用，并恢复
+  `<link rel="stylesheet" href="/static/modern.css?v=20261114f">`。`modern.css`、`modern.js` 均未因 V1 改写。
+- 若需永久移除全部现代层，仍按第八节删除模式脚本及现代层引用；不要覆盖原始业务 CSS/JS。
+
+### V1 验证记录与限制
+
+- 已在开发版当前 **875×897** 视口检查小批量、批次列表、历史、管理、视频库、素材检索、PS、生图、自由视频和画布；
+  页面文档未出现横向或纵向溢出，长内容落在既定内部滚动区。
+- 已实测模板手动选择：`state.picked` 对应的原 `.is-on` 为 1，预览为 `/api/templates/001/preview`，原提交摘要同步；
+  标签筛选从 1135 个候选缩到 1006 个，预览和原筛选摘要保持联动。**未点击生成提交，未产生计费任务。**
+- 修复了异步候选渲染时延迟同步造成的预览空状态竞态；最终连续两次首屏加载均稳定显示 `/api/templates/001/preview`。
+- 已实测生图与自由视频固定高度及表单内部滚动；V1 自由视频默认为 9:16，切回经典后恢复 16:9。
+- 已实测「旧版 / 新版」按钮双向切换；经典页无 Studio DOM，V1 返回后恢复单屏。`Alt+M` 代码未改，但本轮宿主
+  输入焦点阻止了快捷键实测。
+- **1366×768 真实视口未实测**：`Emulation.setDeviceMetricsOverride` 返回 `Session with given id not found`。
+  当前检查不能替代该基准的最终验收。
+- 未运行 `tests/run_all.py`（本轮无可用命令行工具）；未提交、未发布、未重启，未访问或修改生产运行区。
+

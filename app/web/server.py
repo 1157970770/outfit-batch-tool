@@ -46,6 +46,7 @@ from app.web.jobs import (MAX_IMAGE_SLOTS, UNCATEGORIZED, JobManager, _redact, i
                           retry_blocked_download_failed)
 from app.web.paths import relocate
 from app.web.settings import WebSettings, load_settings
+from app.web.style_board import StyleBoard
 from app.web.templates import TemplateCatalog, TemplateError
 from app.web import WEB_VERSION
 
@@ -220,6 +221,11 @@ class WebApplication:
         self._web_lock = threading.RLock()
         # 批次管理器复用 JobManager.lock；catalog 用回调取，热重载后无需重建。
         self.batches = BatchManager(settings, self.jobs, lambda: self.catalog, self.resolve_upload)
+        # 款号定妆图对照表：只读汇总批次（款号 / 提示词 / 定妆图 + 细节图）。默认读本实例
+        # 数据根；设计区用 web.json 的 style_board_data_root 指向运行区生产 web-data。
+        self.style_board = StyleBoard(settings.style_board_root or settings.data_dir,
+                                      settings.data_dir)
+        self.style_board_warning = settings.style_board_error
         # 生图 tab（老张 API）：任务落 web-data/imagegen/，与视频任务队列完全独立，
         # 互不抢在飞名额；配置来自 server/imagegen.json（缺失时该 tab 显示「未配置」）。
         self.imagegen = ImageGenManager(settings)
@@ -847,6 +853,18 @@ def make_handler(app: WebApplication):
                     return self._videogen_ref(parts[3], parts[5], parts[6], query, user)
                 if len(parts) == 4:
                     return self._videogen_detail(parts[3], user)
+            if path == "/api/style-board":
+                if not self._user(admin=True):
+                    return
+                return self._style_board()
+            if path.startswith("/api/style-board/image/"):
+                # 图片直读批次里存的绝对路径，不依赖 uploads 目录联接；仍要求管理员。
+                if not self._user(admin=True):
+                    return
+                parts = path.strip("/").split("/")
+                if len(parts) != 5:
+                    return self._error("找不到这张图片。", 404)
+                return self._style_board_image(parts[3], parts[4])
             if path == "/api/style-usage":
                 user = self._user()
                 if not user:
@@ -1868,6 +1886,29 @@ def make_handler(app: WebApplication):
             except BatchError as exc:
                 return self._error(_redact(str(exc)), exc.status)
             return self._json({"ok": True, **result})
+
+        # ---------------------------------------------------------- 款号定妆图对照表
+        def _style_board(self):
+            try:
+                payload = app.style_board.snapshot(app.prompts)
+            except Exception as exc:            # 目录权限/编码异常等，别把栈丢给浏览器
+                self.log_message("style board failed: %s", exc)
+                return self._error("对照表读取失败，请确认数据源目录可读。", 500)
+            if app.style_board_warning:
+                payload["warning"] = app.style_board_warning
+            return self._json(payload)
+
+        def _style_board_image(self, batch_id, raw_index):
+            try:
+                index = int(str(raw_index or ""))
+            except ValueError:
+                return self._error("找不到这张图片。", 404)
+            hit = app.style_board.image(batch_id, index)
+            if not hit:
+                return self._error("找不到这张图片。", 404)
+            path, name = hit
+            mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            return self._send_file(path, mime, name, inline=True)
 
         def _batch_list(self, query, user):
             scope = query.get("scope", ["mine"])[0]

@@ -700,6 +700,8 @@ class JobManager:
             resolution=job["resolution"], duration=job["duration"],
             duration_mode=str(job.get("duration_mode") or DURATION_MODE_FIXED),
             aspect_ratio=cfg.get("WAN_DEFAULT_RATIO"), concurrency=concurrency,
+            submit_max_parallel=self.settings.submit_max_parallel,
+            submit_min_interval=self.settings.submit_min_interval,
             poll_interval=float(cfg.get("WAN_POLL_INTERVAL") or 15),
             poll_timeout=int(cfg.get("WAN_POLL_TIMEOUT") or 1800),
             expect_seconds=float(job["duration"]) if job["duration"] > 0 else 0,

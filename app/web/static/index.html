@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#f5f7fb">
   <title>换装视频工作台</title>
+  <!-- 现代化界面默认可用；旧版入口：顶栏「旧版」、Alt+M 或 ?ui=classic。 -->
+  <script src="/static/ui-mode.js?v=20261114g"></script>
   <link rel="stylesheet" href="/static/style.css?v=20261111d">
   <link rel="stylesheet" href="/static/tag-filter.css">
   <link rel="stylesheet" href="/static/batch.css?v=20261111c">
@@ -13,6 +15,8 @@
   <link rel="stylesheet" href="/static/imagegen.css?v=20261109c">
   <link rel="stylesheet" href="/static/videogen.css?v=20261110a">
   <link rel="stylesheet" href="/static/canvas/canvas.css?v=20261109t">
+  <link rel="stylesheet" href="/static/studio.css?v=20261114c">
+  <link rel="stylesheet" href="/static/styleboard.css?v=20261116a">
   <!-- 多图槽位组件须先于 app.js / batch.js 加载（defer 保证顺序） -->
   <script defer src="/static/image-slots.js?v=20261105l"></script>
   <script defer src="/static/app.js?v=20261111c"></script>
@@ -21,7 +25,10 @@
   <script defer src="/static/ps.js?v=20261109d"></script>
   <script defer src="/static/imagegen.js?v=20261109e"></script>
   <script defer src="/static/videogen.js?v=20261110a"></script>
+  <script defer src="/static/styleboard.js?v=20261116a"></script>
   <script defer src="/static/canvas/canvas.js?v=20261109t"></script>
+  <script defer src="/static/modern.js?v=20261114f"></script>
+  <script defer src="/static/studio.js?v=20261114d"></script>
 </head>
 <body>
   <!-- 首屏占位：session 判定回来前先显示它，避免登录卡片一闪而过 -->
@@ -60,6 +67,7 @@
         <button class="tab" data-view="history-view">历史任务</button>
         <button id="admin-tab" class="tab hidden" data-view="admin-view">管理</button>
         <button id="tag-tab" class="tab" data-view="tag-view">视频库</button>
+        <button id="styleboard-tab" class="tab hidden" data-view="styleboard-view">款号定妆图对照表</button>
         <button id="material-tab" class="tab" data-view="material-view">素材检索</button>
         <button id="ps-tab" class="tab" data-view="ps-view">PS助手</button>
       <button id="imagegen-tab" class="tab" data-view="imagegen-view">生图</button>
@@ -591,6 +599,28 @@
             </figure>
           </div>
         </article>
+      </section>
+
+      <section id="styleboard-view" class="view">
+        <div class="section-head">
+          <div>
+            <h1>款号定妆图对照表</h1>
+            <p id="sb-source" class="muted">按款号汇总批次：提示词 + 定妆图 + 细节图（只读）。</p>
+          </div>
+          <div class="top-actions">
+            <button id="sb-refresh" class="quiet" type="button">刷新</button>
+            <button id="sb-print" class="quiet" type="button">打印 / 导出 PDF</button>
+          </div>
+        </div>
+        <div id="sb-warning" class="notice hidden"></div>
+        <div class="sb-toolbar">
+          <input id="sb-search" class="sb-search" type="search" autocomplete="off" placeholder="搜索款号 / 批号 / 提示词 / 场景">
+          <label class="sb-check"><input id="sb-only-produced" type="checkbox" checked> 只看有生产记录</label>
+          <label class="sb-check"><input id="sb-only-detail" type="checkbox"> 只看有细节图</label>
+          <span id="sb-stats" class="muted"></span>
+        </div>
+        <div id="sb-board" class="sb-board"></div>
+        <p id="sb-empty" class="empty hidden">没有符合条件的批次。</p>
       </section>
 
       <section id="imagegen-view" class="view">

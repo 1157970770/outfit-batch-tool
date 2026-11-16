@@ -10,6 +10,8 @@
   "confirm_over_items": 5,
   "max_upload_mb": 20,
   "data_root": "web-data",
+  "style_board_data_root": "",
+  "_style_board说明": "「款号定妆图对照表」tab 的数据源目录（只读）。留空 = 读本实例自己的 data_root。设计区（8766）把它指向运行区生产目录 D:/批量视频任务运行区/web-data，就能在开发页面里直接看生产批次；配错或目录不存在时自动回退到本实例数据，并在页面顶部提示。",
   "retention_days": 0,
   "cors_origins": [],
   "allowed_hosts": [],

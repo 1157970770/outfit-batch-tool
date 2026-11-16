@@ -379,6 +379,7 @@ archive/<款号>/<批次号>__<batch_id>/
 | `wan.max_concurrency` | `WAN_MAX_CONCURRENCY` | 单 job 线程数（上限 100） |
 | `wan.query_rpm` / `query_rps` | `WAN_QUERY_RPM` / `WAN_QUERY_RPS` | 提交桶 / 轮询桶 |
 | `wan.max_inflight` | `WAN_MAX_INFLIGHT` | 在飞主池 |
+| `wan.submit_max_parallel` / `submit_min_interval_ms` | `WAN_SUBMIT_MAX_PARALLEL` / `WAN_SUBMIT_MIN_INTERVAL_MS` | 提交闸门：同时最多几条在提交（默认 6）、相邻两次最少间隔（默认 200ms）。只影响提交节奏，不影响生成与轮询 |
 | `wan.price_per_second` | `WAN_PRICE_PER_SECOND` | 单价，null 时按公开价兜底 |
 | `wan.query_qps` | `WAN_QUERY_QPS` | **历史字段，不再驱动限流** |
 
