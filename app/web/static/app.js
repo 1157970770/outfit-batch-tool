@@ -158,8 +158,9 @@
     // 开发版标记由后端下发（web.json → dev_mode），生产环境永远不亮
     markDev(data.service.dev_mode);
     if (data.service.notice) { $('notice').textContent = data.service.notice; $('notice').classList.remove('hidden'); }
+    else if (data.service.manifest_warning) { $('notice').textContent = `${data.service.manifest_warning}；页面按上一次可用的索引展示，后端稍后会自动重试。`; $('notice').classList.remove('hidden'); }
     if (data.service.templates_error) { $('notice').textContent = '视频场景暂时无法加载，请联系管理员。'; $('notice').classList.remove('hidden'); }
-    else if (data.service.templates_count && !ready) { $('notice').textContent = `${data.service.templates_count} 个场景已标注标签，但都还没上传到云端模板库：现在可以按标签筛选和预览，生成功能要等上传完成。`; $('notice').classList.remove('hidden'); }
+    else if (!data.service.manifest_warning && data.service.templates_count && !ready) { $('notice').textContent = `${data.service.templates_count} 个场景已标注标签，但都还没上传到云端模板库：现在可以按标签筛选和预览，生成功能要等上传完成。`; $('notice').classList.remove('hidden'); }
     $('count-select').querySelectorAll('option').forEach(o => { if (Number(o.value) > data.service.max_items) o.disabled = true; });
     applyPrompts(state.prompts);
     await loadTemplates(); updateSummary(); await refreshJobs();

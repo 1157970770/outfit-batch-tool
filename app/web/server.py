@@ -167,6 +167,21 @@ class WebApplication:
         self.overlay_lock = threading.Lock()
         self.manifest_warning = str(getattr(settings, "manifest_warning", "") or "")
         self.manifest_pulled_at = float(getattr(settings, "manifest_pulled_at", 0) or time.time())
+        # 云端索引的本机副本：拉取成功落一份，拉取失败时用它兜底。
+        # 没有它，启动时一次 15 秒超时就会让内存里的清单变空，而模板的 url/key 只来自清单，
+        # 于是整站 1113 条模板全部变成「未上传」，且不重启永远不恢复（2026-11-16 事故）。
+        self.manifest_cache_path = settings.data_dir / "manifest-cache.json"
+        self.manifest_cache_at = 0.0
+        self._manifest_retry_lock = threading.Lock()
+        self._manifest_retry_at = 0.0
+        manifest_from_cache = False
+        if not self.manifest_items:
+            cached, cached_at = self._read_manifest_cache()
+            if cached:
+                self.manifest_items = cached
+                self.manifest_cache_at = cached_at
+                self.manifest_warning = self._cache_note(self.manifest_warning, cached_at)
+                manifest_from_cache = True
         self.catalog_lock = threading.RLock()
         if self.tag_store is not None:
             # 真源模式：必须重新 attach 一次，才能拿到被排除在候选集之外的
@@ -174,9 +189,16 @@ class WebApplication:
             self.catalog = TemplateCatalog(self._merged_manifest(self.manifest_items))
             self.catalog.attach_tag_store(self.tag_store)
         else:
-            self.catalog = TemplateCatalog(settings.templates)
+            # 缓存兜底时 settings.templates 是「拉取失败」那一版的空结果，必须用缓存重建；
+            # 若它非空（xlsx 回滚通道），说明标签另有来源，仍按 settings.templates 走。
+            self.catalog = TemplateCatalog(self._merged_manifest(self.manifest_items)
+                                           if manifest_from_cache and not settings.templates
+                                           else settings.templates)
         self.catalog.tag_workbook_info = (settings.tag_workbook_info
                                           or self.catalog.tag_workbook_info or {})
+        if self.manifest_warning:
+            self.catalog.tag_workbook_info = {**self.catalog.tag_workbook_info,
+                                              "manifest_warning": self.manifest_warning}
         self.signer = SessionSigner(settings.web["session_secret"], settings.web.get("session_hours", 12))
         self.limiter = LoginLimiter()
         self.jobs = JobManager(settings, {key: value["body"] for key, value in self.prompts.items()})
@@ -333,15 +355,107 @@ class WebApplication:
             return self._output_store
 
     def _pull_manifest(self) -> tuple[list[dict], str]:
-        """拉云端模板索引；失败只降级不抛（标签筛选不依赖它）。"""
+        """拉云端模板索引；成功顺手落本机缓存，失败只降级不抛（标签筛选不依赖它）。"""
         from app.core import load_manifest
         manifest = str(self.settings.config.get("MANIFEST") or "")
         if not manifest:
             return [], ""
         try:
-            return load_manifest(manifest), ""
+            items = load_manifest(manifest)
         except Exception as exc:  # noqa: BLE001 - 云端不可用时降级为"只按本地清单筛选"
             return [], f"云端模板索引不可用（{exc}），本次仅按本地生产清单筛选"
+        if items:
+            self._write_manifest_cache(items)
+        return items, ""
+
+    # ------------------------------------------------------------ 云端索引缓存 / 重试
+    def _read_manifest_cache(self) -> tuple[list[dict], float]:
+        """读本机索引副本，返回 (items, 落盘时间)。只读不写，坏了就当没有。
+
+        缓存的 `url` 是当时签发的临时地址，过期后会 403；有 `key` 的条目一律丢掉 url，
+        由预览/生产链路用当前密钥现签，避免"缓存兜底成功、预览却全 403"。
+        """
+        try:
+            raw = json.loads(self.manifest_cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return [], 0.0
+        items = raw.get("items") if isinstance(raw, dict) else None
+        if not isinstance(items, list):
+            return [], 0.0
+        cleaned: list[dict] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            entry = dict(item)
+            if entry.get("key"):
+                entry.pop("url", None)
+            if entry.get("key") or entry.get("url"):
+                cleaned.append(entry)
+        return cleaned, float(raw.get("pulled_at") or 0.0)
+
+    def _write_manifest_cache(self, items: list[dict]) -> None:
+        """原子落一份索引副本；写失败不影响主流程（缓存只是兜底）。"""
+        payload = {"pulled_at": time.time(), "count": len(items), "items": items}
+        tmp = self.manifest_cache_path.with_name(self.manifest_cache_path.name + ".tmp")
+        try:
+            self.manifest_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.manifest_cache_path)
+        except (OSError, TypeError, ValueError):
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            return
+        self.manifest_cache_at = payload["pulled_at"]
+
+    @staticmethod
+    def _cache_note(warning: str, cached_at: float) -> str:
+        """把"正在用本机缓存"写进提示，前端横幅能如实告诉用户发生了什么。"""
+        stamp = time.strftime("%m-%d %H:%M", time.localtime(cached_at)) if cached_at else "未知时间"
+        note = f"云端模板索引拉取失败，正在使用本机缓存（{stamp} 的快照）"
+        return f"{warning}；{note}" if warning else note
+
+    def retry_manifest_async(self) -> None:
+        """索引为空时的一次性后台重试：不阻塞请求，也不跟其它请求抢着拉。
+
+        60 秒内只试一次；抢不到锁说明已有线程在拉。
+        """
+        if self.manifest_items or not str(self.settings.config.get("MANIFEST") or ""):
+            return
+        now = time.time()
+        if now - self._manifest_retry_at < 60.0:
+            return
+        if not self._manifest_retry_lock.acquire(blocking=False):
+            return
+        self._manifest_retry_at = now
+        threading.Thread(target=self._retry_manifest, name="manifest-retry", daemon=True).start()
+
+    def _retry_manifest(self) -> None:
+        try:
+            items, warning = self._pull_manifest()
+            if not items:
+                self.manifest_warning = warning or self.manifest_warning
+                return
+            with self.catalog_lock:
+                self.manifest_items, self.manifest_warning = items, ""
+                self.manifest_pulled_at = time.time()
+                self.rebuild_catalog()
+            self._manifest_log(f"云端模板索引重试成功：{len(items)} 条，模板已恢复可生成")
+        except Exception as exc:  # noqa: BLE001 - 后台线程不许把异常抛给解释器
+            self._manifest_log(f"云端模板索引重试失败：{exc}")
+        finally:
+            self._manifest_retry_lock.release()
+
+    def _manifest_log(self, message: str) -> None:
+        """写一行运维日志（与访问日志同一个文件，便于事后对时间线）。"""
+        try:
+            log_dir = self.settings.data_dir / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            with (log_dir / f"server-{time.strftime('%Y%m%d')}.log").open("a", encoding="utf-8") as fh:
+                fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
+        except OSError:
+            pass
 
     def _merged_manifest(self, items: list[dict]) -> list[dict]:
         """云端 manifest + 本地上传 overlay：网页上传的视频凭 overlay 才能 join 出地址。"""
@@ -363,9 +477,21 @@ class WebApplication:
         with self.catalog_lock:
             items, warning = self.manifest_items, self.manifest_warning
             if reload_manifest:
-                items, warning = self._pull_manifest()
-                self.manifest_items, self.manifest_warning = items, warning
-                self.manifest_pulled_at = time.time()
+                pulled, pulled_warning = self._pull_manifest()
+                if pulled:
+                    items, warning = pulled, ""
+                    self.manifest_items, self.manifest_warning = pulled, ""
+                    self.manifest_pulled_at = time.time()
+                else:
+                    # 拉取失败**绝不**用空清单覆盖已有索引：模板的 url/key 只来自清单，
+                    # 覆盖一次就等于整站模板全变「未上传」，还得靠重启才能恢复。
+                    items = self.manifest_items or self._read_manifest_cache()[0]
+                    if items:
+                        warning = (f"{pulled_warning}，继续沿用上次可用的索引"
+                                   if pulled_warning else "继续沿用上次可用的索引")
+                    else:
+                        warning = pulled_warning
+                    self.manifest_items, self.manifest_warning = items, warning
             items = self._merged_manifest(items)
             catalog = TemplateCatalog(items)
             info: dict = {}
@@ -631,7 +757,8 @@ def make_handler(app: WebApplication):
                                                 "source_ready_templates": int((app.catalog.tag_workbook_info or {}).get("source_ready_templates", 0)),
                                                 "untagged_skipped": int((app.catalog.tag_workbook_info or {}).get("untagged_skipped", 0)),
                                                 "unlisted_files": (app.catalog.tag_workbook_info or {}).get("unlisted_files"),
-                                                "manifest_warning": (app.catalog.tag_workbook_info or {}).get("manifest_warning", ""),
+                                                "manifest_warning": (app.manifest_warning
+                                                                     or (app.catalog.tag_workbook_info or {}).get("manifest_warning", "")),
                                                "notice": cfg.get("NOTICE") or "",
                                                "imagegen": app.imagegen.options(),
                                                "videogen": app.videogen.options()},
@@ -639,6 +766,8 @@ def make_handler(app: WebApplication):
             if path == "/api/templates":
                 if not self._user():
                     return
+                # 索引为空（拉取失败且无缓存）时顺手排一次后台重试：刷页面就能自愈，不必重启。
+                app.retry_manifest_async()
                 if app.settings.templates_error:
                     return self._error("视频场景暂不可用，请联系管理员。", 503)
                 return self._json({"ok": True, "items": app.catalog.public(),

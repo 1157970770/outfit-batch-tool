@@ -204,6 +204,7 @@ JSON 仍是唯一真源，镜像可删可重建，见 [docs/production-data.md](
 | `web-data/archive/<款号>/<批次号>__<batch_id>/` | **批次永久档案**：款号、提示词与历史、全部参考图副本、每轮 runs 快照、checksums、删除墓碑；删批次与 uploads GC 都不影响，见 [docs/batch-archive.md](docs/batch-archive.md) | ❌ |
 | `web-data/template_tags.json` | **标签唯一真源**（视频清单 + 标签库 + 弃用状态 + 审计），网页与本地打标工具共用；`.bak` 是上一版 | ❌ |
 | `web-data/manifest_overlay.json` | 网页上传的视频索引（云端 manifest 里没有它们）；启动时与 manifest 合并 | ❌ |
+| `web-data/manifest-cache.json` | **云端 manifest 的本机副本**（`pulled_at` + items）：每次拉取成功自动原子覆写，启动拉取失败时用它兜底（有 `key` 的条目会丢掉过期签名 url，改由当前密钥现签）；删除无害，下一次拉取成功会重建 | ❌ |
 | `web-data/tag_versions/` | 真源版本快照（gzip，整库含每条标签与弃用态）；自动留 50 版 + 手动 50 版，回滚前另存备份 | ❌ |
 | `web-data/{uploads,output,logs}/` | 定妆图与细节图、成片、任务日志 | ❌ |
 | `web-data/ps/<upload_id>_s<强度>.png` + `.json` | PS 助手去紫结果（PNG + 统计侧车）；路径由原图 id 与强度派生，无登记表，可随时整目录删 | ❌ |
@@ -250,7 +251,11 @@ python tests/test_videogen.py    # 自由视频 tab：选项 / 文生·图生·�
 python tests/test_data_mirror.py # 生产数据镜像：行数/路径、与 usage_for() 口径对平、脱敏、增量、坏库重建
 ```
 
-`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频与数据镜像端到端（33 套，含 `test_path_relocate`），全部离线运行。
+`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频与数据镜像端到端（34 套，含 `test_path_relocate`、`test_manifest_recovery`），全部离线运行。
+
+> `test_manifest_recovery` 锁的是 2026-11-16 那次事故的三条防线：云端 manifest 拉取失败**不许清空**内存索引、
+> `web-data/manifest-cache.json` 缓存兜底、索引为空时后台自动重试自愈。改 `WebApplication._pull_manifest` /
+> `rebuild_catalog` / `retry_manifest_async` 时必须让它保持通过。
 
 ## 7. 别动 / 小心
 
