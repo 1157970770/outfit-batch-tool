@@ -208,3 +208,23 @@ V1 按 `docs/ui-single-screen-9x16-v1.md` 实施。它不再加载 B 版 `modern
   当前检查不能替代该基准的最终验收。
 - 未运行 `tests/run_all.py`（本轮无可用命令行工具）；未提交、未发布、未重启，未访问或修改生产运行区。
 
+## 十、生产锁定经典版（2026-11-16）
+
+新版界面（B 云端工作台 / V1 单屏 Studio）**只保留在开发版**。生产 8765 强制经典版：
+
+- 不注入「新版 / 旧版」按钮，`Alt+M` 不响应；
+- `?ui=modern` 与本地存储 `outfit-ui-mode=modern` 都**不生效**，页面永远是经典版。
+
+实现方式（不要在前端按端口或主机名猜是哪个区）：
+
+| 环节 | 做法 |
+| --- | --- |
+| `app/web/static/index.html` | `<html data-ui-default="__UI_MODE__">` 留占位 |
+| `app/web/server.py` → `_index()` | 读 `index.html` 文本，把占位替换成 `studio`（`web.json → dev_mode: true`）或 `classic`（其余情况），首屏前就确定，不闪屏 |
+| `app/web/static/ui-mode.js` | 仅当 `data-ui-default="studio"` 时才读 `?ui=` 与本地存储；否则强制 classic |
+| `app/web/static/modern.js` | 仅当 `data-ui-default="studio"` 时才注入切换按钮、绑定 `Alt+M` |
+
+两区共用同一份静态文件，所以「这是开发版还是生产版」只能由服务端下发。改完要**重启服务**才生效
+（首页不再走纯静态直读，走 `_index()`）。开发版想回经典版仍可 `?ui=classic`；生产想临时看新版，
+用管理员在 `web.json` 里加 `"dev_mode": true` 再重启，看完立刻改回去。
+

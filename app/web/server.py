@@ -731,7 +731,7 @@ def make_handler(app: WebApplication):
                 return self._json({"ok": True, "version": WEB_VERSION,
                                    "dev": bool(app.settings.dev_mode)})
             if path == "/":
-                return self._static("index.html")
+                return self._index()
             if path.startswith("/static/"):
                 return self._static(path.removeprefix("/static/"))
             if path == "/api/me":
@@ -2666,6 +2666,24 @@ def make_handler(app: WebApplication):
                     response.close()
             except (TemplateError, OSError, urllib.error.URLError, RuntimeError) as exc:
                 return self._error(f"下载失败：{exc}", 502)
+
+        def _index(self):
+            """首页：注入界面默认模式。新版（Studio 单屏）只在开发版出现，生产强制经典版。
+
+            为什么由服务端注入而不是前端猜：静态文件同一份发布到两区，前端拿不到
+            「这是开发版还是生产版」；`index.html` 里留 `__UI_MODE__` 占位，
+            这里按 `web.json → dev_mode` 替换成 studio / classic，首屏前就确定，
+            不会闪屏，也不用把区名/端口写死进前端。生产同时不注入切换入口（见 modern.js）。
+            """
+            try:
+                text = (static_root / "index.html").read_text(encoding="utf-8")
+            except OSError:
+                return self._error("页面不存在。", 404)
+            mode = "studio" if app.settings.dev_mode else "classic"
+            raw = text.replace("__UI_MODE__", mode).encode("utf-8")
+            self._headers("text/html; charset=utf-8", len(raw), 200)
+            if self.command != "HEAD":
+                self.wfile.write(raw)
 
         def _static(self, relative):
             target = (static_root / relative).resolve()

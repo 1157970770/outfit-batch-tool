@@ -49,6 +49,14 @@
 JSON 里记的绝对路径，**不依赖** dev 的 uploads 联接。配错/目录不在时自动回退到本实例数据，
 页面顶部提示；运行区不配这个键，默认读自己的 `web-data`。实现见 `app/web/style_board.py`。
 
+**界面版本：新版只在开发版**（2026-11-16 起）。新版界面（B 云端工作台 / V1 单屏 Studio）只在
+`web.json → dev_mode: true` 的实例出现；生产 8765 强制经典版，且**不出现「新版」按钮**，
+`?ui=modern` 与本地存储一律不生效。判断由服务端下发：`index.html` 的
+`<html data-ui-default="__UI_MODE__">` 由 `app/web/server.py::_index()` 按 `dev_mode` 替换成
+`studio` / `classic`，前端 `ui-mode.js`、`modern.js` 只在 `studio` 下才允许切换。两区共用同一份
+静态文件，**不要在前端按端口/主机名猜区**；改完必须重启（首页由服务端渲染）。细节见
+[docs/ui-rollback.md](docs/ui-rollback.md) §十。
+
 **批次永久档案（2026-11-14 起）**：每个区的 `web-data/archive/` 各自一份，**不跟 `uploads` 联接走**。
 生产档案在 `运行区\web-data\archive\`，dev 档案在 `设计区\web-data-dev\archive\`；档案按
 `<款号>/<批次号>__<batch_id>/` 存款号、提示词历史、参考图副本与每轮快照。**删批次不会删档案**，

@@ -39,13 +39,17 @@
     }
   }
 
-  mountModeSwitch();
-  document.addEventListener('keydown', (event) => {
-    if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'm') {
-      event.preventDefault();
-      switchMode();
-    }
-  });
+  // 新版只在开发版（data-ui-default="studio"）提供切换入口；生产锁定经典版，
+  // 既不注入「新版 / 旧版」按钮，也不响应 Alt+M，避免误切到未验收界面。
+  if (root.dataset.uiDefault === 'studio') {
+    mountModeSwitch();
+    document.addEventListener('keydown', (event) => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'm') {
+        event.preventDefault();
+        switchMode();
+      }
+    });
+  }
 
   if (currentMode() !== 'modern') return;
 
