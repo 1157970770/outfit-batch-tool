@@ -68,6 +68,9 @@
     // 批次内快捷重跑：勾选的模板号集合。按 template_id 存（不是 DOM 勾选状态），
     // 4 秒轮询重建条目卡、切状态筛选、翻「加载更多」都不会丢勾选。
     rerunSelected: new Set(),
+    // 右侧 9:16 预览栏当前展示的模板号（空=没点开）。按 template_id 记，
+    // 轮询重建卡片、切筛选都不会把预览关掉；条目消失时 renderItemPanel 会自动收起。
+    detailTid: '',
     // 建批次时的 10 槽位本地状态；锁定后追加细节图时的错误文案（轮询重渲染不丢）
     slots: [], slotBusy: false, slotError: '',
     // 分批生产页换定妆图：上传中标记与错误文案（4 秒轮询重渲染不丢）
@@ -2296,12 +2299,6 @@
     }
   }
 
-  function itemStateClass(state) {
-    if (state === 'done') return 'batch-done';
-    if (state === 'failed') return 'batch-failed';
-    if (state === 'producing') return 'batch-producing';
-    return 'batch-pending';
-  }
   function renderItems() {
     const root = $('batch-item-list');
     renderRerunBar();   // 勾选条跟着条目一起刷（busy/active/closed 由 renderProduce 也会刷一次）
@@ -2316,6 +2313,7 @@
     if (!b.items.length) {
       root.append(el('div', 'empty', '清单还没有条目。'));
       $('batch-items-more').classList.add('hidden');
+      closeItemPanel();
       return;
     }
     const slice = filtered.slice(0, b.itemLimit);
@@ -2330,6 +2328,8 @@
     const rest = Math.max(0, filtered.length - slice.length);
     more.classList.toggle('hidden', rest === 0);
     more.textContent = `加载更多条目（还有 ${rest} 条）`;
+    // 条目状态变了（比如生产中→已完成）：右侧预览栏跟着换片/换状态说明
+    if (b.detailTid) renderItemPanel();
   }
   /* ---------- 清单条目：悬浮预览「已生产的成片」 ----------
      卡片保持原大小与排布，播放改成悬浮小窗：悬停媒体区 250ms 后出现，
@@ -2382,19 +2382,23 @@
       note.textContent = '无法预览：视频还没落到本机，或文件已被清理（重跑后请稍等片刻）';
       note.classList.remove('hidden');
     };
-    // 摆位：贴着媒体区，默认在其上方放不下就换到下方，左右不出视口
+    // 摆位：贴着缩略图，默认在其上方放不下就换到下方，左右不出视口。
+    // 成片是 9:16，小窗按竖屏比例算高度，别用 16:10 估矮了被裁。
     const rect = media.getBoundingClientRect();
-    const width = Math.min(280, window.innerWidth - 16);
-    const estHeight = width * 10 / 16;
+    const width = Math.min(220, window.innerWidth - 16);
+    const estHeight = width * 16 / 9;
     const left = Math.min(Math.max(8, rect.left + rect.width / 2 - width / 2), window.innerWidth - width - 8);
     let top = rect.top - estHeight - 8;
-    if (top < 8) top = rect.bottom + 8;
+    if (top < 8) top = Math.max(8, Math.min(rect.top + 8, window.innerHeight - estHeight - 8));
     if (top + estHeight > window.innerHeight - 8) top = Math.max(8, window.innerHeight - estHeight - 8);
     box.style.left = `${Math.round(left)}px`;
     box.style.top = `${Math.round(top)}px`;
     box.style.width = `${width}px`;
     box.classList.remove('hidden');
     video.src = url;
+    // 悬停小窗一起播会和右侧大预览撞声音：先暂停右侧
+    const panelVideo = $('batch-item-panel-video');
+    if (panelVideo) { try { panelVideo.pause(); } catch (_) { /* 已释放 */ } }
     const promise = video.play();
     if (promise && typeof promise.catch === 'function') promise.catch(() => { /* 静音被拦的概率极低，移开再悬停即可 */ });
   }
@@ -2416,6 +2420,119 @@
     return `/api/jobs/${encodeURIComponent(jobId)}/download/${encodeURIComponent(tid)}?play=1`;
   }
 
+  /** 没得预览时，右侧预览栏里写清楚为什么，别只留一个空框。 */
+  function itemStateWhy(item) {
+    const state = txt(item.state) || 'pending';
+    const err = txt(item.error);
+    if (item.download_failed) return '成片已经在云端出好，只是上次下载失败：点「复查补下载」按原任务号补回来就行，别重跑（会二次计费）。';
+    if (state === 'producing') return '这一条正在生产，出片后就能在这里播放。';
+    if (state === 'failed') return err ? `这一条没出片：${err}` : '这一条没出片，可以在「重试失败的条目」里再跑一次。';
+    if (state === 'done') return '成片还在往本机落，稍等几秒再点；如果一直这样，可能文件已被清理。';
+    return '待生产：还没提交给模型，出片后才能在这里播放。';
+  }
+
+  /** 右侧预览栏当前展示的那条（按 template_id 找，轮询换掉 items 也不会丢）。 */
+  function detailItem() {
+    if (!b.detailTid) return null;
+    return (b.items || []).find((it) => txt(it.template_id) === b.detailTid) || null;
+  }
+
+  function closeItemPanel() {
+    b.detailTid = '';
+    const video = $('batch-item-panel-video');
+    if (video) {
+      try { video.pause(); } catch (_) { /* 已释放 */ }
+      video.removeAttribute('src');
+      video.dataset.src = '';
+      if (video.load) video.load();
+    }
+    const panel = $('batch-item-panel');
+    if (panel) panel.classList.add('hidden');
+    const wb = $('batch-workbench');
+    if (wb) wb.classList.remove('has-panel');
+    document.querySelectorAll('.batch-item-card.is-open').forEach((c) => c.classList.remove('is-open'));
+  }
+
+  function openItemPanel(item) {
+    const tid = txt(item && item.template_id);
+    if (!tid) return;
+    hideHoverPreview();
+    b.detailTid = tid;
+    renderItemPanel();
+  }
+
+  /** 右侧 9:16 预览栏：内容只跟 b.detailTid 走，条目消失就自动收起。 */
+  function renderItemPanel() {
+    const panel = $('batch-item-panel');
+    const wb = $('batch-workbench');
+    if (!panel || !wb) return;
+    const item = detailItem();
+    if (!item) { closeItemPanel(); return; }
+    const tid = txt(item.template_id);
+    const name = txt(item.name) || tid;
+    const state = txt(item.state) || 'pending';
+    const idx = (b.items || []).indexOf(item);
+    const title = $('batch-item-panel-title');
+    title.textContent = `${idx >= 0 ? `第 ${idx + 1} 条 · ` : ''}${tid}`;
+    title.title = name;
+
+    const video = $('batch-item-panel-video');
+    const note = $('batch-item-panel-note');
+    const url = producedPreviewUrl(item, tid);
+    if (url) {
+      note.classList.add('hidden');
+      video.classList.remove('hidden');
+      if (video.dataset.src !== url) {
+        video.dataset.src = url;
+        video.src = url;
+        const promise = video.play();
+        if (promise && typeof promise.catch === 'function') promise.catch(() => { /* 首次点开被拦就再点一次播放 */ });
+      }
+    } else {
+      try { video.pause(); } catch (_) { /* 已释放 */ }
+      video.removeAttribute('src');
+      video.dataset.src = '';
+      if (video.load) video.load();
+      video.classList.add('hidden');
+      note.textContent = itemStateWhy(item);
+      note.classList.remove('hidden');
+    }
+
+    // 副标题：名称 · 状态 · 任务号 · 质量提示，把这条的来龙去脉一次说清
+    const bits = [name, ITEM_STATE_TEXT[state] || state];
+    const jobId = txt(item.job_id);
+    if (jobId) bits.push(`任务 ${jobId}`);
+    const warn = txt(item.verify_warn);
+    if (warn) bits.push(`质量提示：${warn}`);
+    if (item.download_failed) bits.push('云端已出片，待补下载');
+    const sub = $('batch-item-panel-sub');
+    sub.textContent = bits.join(' · ');
+    sub.title = sub.textContent;
+
+    // 操作：下载成片 + 任务详情（卡片上不再放按钮）
+    const actions = $('batch-item-panel-actions');
+    actions.replaceChildren();
+    const downloadUrl = txt(item.download_url) || (state === 'done' && jobId && tid
+      ? `/api/jobs/${encodeURIComponent(jobId)}/download/${encodeURIComponent(tid)}`
+      : '');
+    if (downloadUrl) {
+      const link = el('a', 'link-btn btn-sm', '下载成片');
+      link.href = downloadUrl;
+      actions.append(link);
+    }
+    if (jobId) {
+      const btn = el('button', 'quiet btn-sm', '任务详情');
+      btn.type = 'button';
+      btn.addEventListener('click', () => openJobDetail(jobId));
+      actions.append(btn);
+    }
+    if (!actions.childNodes.length) actions.append(el('span', 'muted', '暂无可操作项'));
+
+    panel.classList.remove('hidden');
+    wb.classList.add('has-panel');
+    document.querySelectorAll('.batch-item-card').forEach((c) => c.classList.toggle('is-open', c.dataset.tid === tid));
+  }
+
   function itemCard(item) {
     const state = txt(item.state) || 'pending';
     const tid = txt(item.template_id);
@@ -2423,6 +2540,10 @@
     const card = el('article', 'batch-item-card');
     card.dataset.state = state;
     card.dataset.tid = tid;
+    card.tabIndex = 0;
+    card.classList.toggle('is-open', !!tid && tid === b.detailTid);
+    const stateText = ITEM_STATE_TEXT[state] || state;
+    card.title = `${name}${tid ? ` · ${tid}` : ''}｜${stateText}｜点一下在右侧预览这条的成片`;
     // 勾选框：批次内快捷重跑用。生产中、「云端已出片只是下载失败」的条目不能勾
     // （后者重跑会二次计费，只能走「复查补下载」）。
     const pickable = state !== 'producing' && !item.download_failed && !!tid;
@@ -2443,12 +2564,12 @@
     const media = el('div', 'batch-item-media');
     const previewUrl = producedPreviewUrl(item, tid);
     if (previewUrl) {
-      // ▶ 只做视觉提示，不再可点：悬停媒体区 250ms 自动浮出「成片」预览小窗
+      // ▶ 只做视觉提示：悬停缩略图浮出小窗快速看一眼，点卡片才是右侧大预览
       const play = el('button', 'batch-item-play', '▶');
       play.type = 'button';
       play.tabIndex = -1;
       play.setAttribute('aria-hidden', 'true');
-      play.title = '悬停在此处预览这条已生产的视频';
+      play.title = '悬停预览，或点卡片在右侧放大看';
       media.append(play);
       media.addEventListener('mouseenter', () => scheduleHoverPreview(media, previewUrl, name));
       media.addEventListener('mouseleave', hideHoverPreview);
@@ -2463,46 +2584,23 @@
       media.append(el('span', 'batch-item-media-note', '无素材编号'));
     }
 
-    const body = el('div', 'batch-item-body');
-    const title = el('div', 'batch-item-title');
-    title.append(el('b', null, name), el('small', null, tid || '—'));
-    const tags = el('div', 'batch-item-tags');
-    tags.append(el('span', `status ${itemStateClass(state)}`, ITEM_STATE_TEXT[state] || state));
-    // 一行只说一件事：错误 / 归档提醒 / 任务号，放不下就省略，悬停看全文
-    const info = txt(item.error) || txt(item.archive_warning) || (item.job_id ? `任务 ${txt(item.job_id)}` : '');
-    if (info) {
-      const line = el('small', 'batch-item-info', info);
-      line.title = info;
-      tags.append(line);
-    }
-    // verify_warn：模型实际输出偏离预期（时长不符/文件过小）的质量提示，是提示不是失败
-    const warn = txt(item.verify_warn);
-    if (warn) {
-      const line = el('small', 'batch-item-info batch-verify-warn', `质量提示：${warn}`);
-      line.title = warn;
-      tags.append(line);
-    }
-    body.append(title, tags);
+    // 卡面只留「模板号 + 状态点」：名称、错误、按钮都搬进右侧预览栏
+    const foot = el('div', 'batch-item-foot');
+    foot.append(el('b', null, tid || '—'));
+    const dot = el('span', 'batch-item-dot');
+    dot.title = item.download_failed ? `${stateText}（云端已出片，待补下载）` : stateText;
+    foot.append(dot);
 
-    const actions = el('div', 'batch-item-actions');
-    // items 契约里没有 download_url；done 条目按历史分组同一套路径拼，后端若以后直接返回就优先用。
-    const downloadUrl = txt(item.download_url) || (state === 'done' && txt(item.job_id) && tid
-      ? `/api/jobs/${encodeURIComponent(txt(item.job_id))}/download/${encodeURIComponent(tid)}`
-      : '');
-    if (downloadUrl) {
-      const link = el('a', 'link-btn btn-sm', '下载');
-      link.href = downloadUrl;
-      actions.append(link);
-    }
-    if (txt(item.job_id)) {
-      const btn = el('button', 'quiet btn-sm', '任务详情');
-      btn.type = 'button';
-      btn.addEventListener('click', () => openJobDetail(txt(item.job_id)));
-      actions.append(btn);
-    }
-    if (!actions.childNodes.length) actions.append(el('span', 'muted batch-item-none', '—'));
-
-    card.append(media, body, actions, pick);
+    card.append(media, foot, pick);
+    card.addEventListener('click', (ev) => {
+      if (ev.target.closest('.batch-item-pick')) return;  // 点勾选框不算点卡片
+      openItemPanel(item);
+    });
+    card.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault();
+      openItemPanel(item);
+    });
     return card;
   }
 
@@ -2721,6 +2819,8 @@
     b.itemFilter = 'all';
     b.itemLimit = ITEM_PAGE;
     b.rerunSelected.clear();  // 换批次/新建：上一个批次的勾选不带过来
+    b.detailTid = '';         // 右侧预览也一起收掉，别让上一个批次的条目留在栏里
+    closeItemPanel();
     b.promptOpen = false;     // 换批次时提示词回到折叠态
     if ($('batch-item-filter')) $('batch-item-filter').value = 'all';
   }
@@ -3444,6 +3544,15 @@
     if (rerunAll) rerunAll.addEventListener('click', () => rerunSelectAll(true));
     const rerunClear = $('batch-rerun-clear');
     if (rerunClear) rerunClear.addEventListener('click', () => rerunSelectAll(false));
+    // 右侧 9:16 预览栏：× 收起；Esc 也能收（输入框里按 Esc 不抢）
+    const panelClose = $('batch-item-panel-close');
+    if (panelClose) panelClose.addEventListener('click', closeItemPanel);
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !b.detailTid) return;
+      const tag = (event.target && event.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      closeItemPanel();
+    });
     // 自定条数：点「生产」或输入框回车都走同一条校验（下限/剩余/上限）
     const applyBtn = $('batch-produce-apply');
     if (applyBtn) applyBtn.addEventListener('click', produceCustom);

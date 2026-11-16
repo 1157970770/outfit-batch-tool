@@ -287,40 +287,58 @@
 .batch-rerun-bar #batch-rerun-hint{font-size:11.5px}
 .batch-rerun-bar .primary{margin-left:2px}
 
-/* ---------- 清单条目：宫格视频卡 ---------- */
-.batch-item-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+/* ---------- 清单条目：小卡片宫格（缩略图 + 模板号 + 状态点） ----------
+   点卡片在右侧出 9:16 大预览；卡上不再放名称/错误/按钮，详细信息都移到预览栏。 */
+.batch-workbench{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+.batch-workbench > *{min-width:0}
+/* 宽屏才分两栏：左侧宫格、右侧预览各自滚动；窄屏预览落到宫格下方，不挤压卡片 */
+@media (min-width:1080px){
+  .batch-workbench.has-panel{grid-template-columns:minmax(0,1fr) minmax(232px,300px)}
+  .batch-workbench.has-panel > #batch-item-panel{grid-column:2;grid-row:1;position:sticky;top:70px;max-height:calc(100vh - 84px);overflow:auto}
+}
+.batch-item-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px}
 .batch-item-list > .empty{grid-column:1/-1}
-.batch-item-card{position:relative;display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-left:3px solid var(--line);border-radius:8px;background:var(--paper);overflow:hidden}
-/* 勾选态：整卡描边，和左侧状态色不冲突（状态仍按 data-state 着色） */
+.batch-item-card{position:relative;display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);border-radius:8px;background:var(--paper);overflow:hidden;cursor:pointer;transition:border-color .15s ease,box-shadow .15s ease}
+.batch-item-card:hover{border-color:var(--line-strong);box-shadow:0 2px 10px rgba(15,30,60,.10)}
+.batch-item-card:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+/* 勾选重跑：整卡描边；右侧正在预览的那张用蓝框 + 光晕区分 */
 .batch-item-card.is-picked{outline:2px solid var(--blue);outline-offset:-2px}
-/* 勾选框浮在媒体区右上角，不占卡片布局；producing / 下载失败的条目不给勾 */
-.batch-item-pick{position:absolute;top:6px;right:6px;z-index:2;display:flex;align-items:center;gap:4px;padding:2px 6px;border-radius:6px;background:rgba(15,30,60,.62);color:#fff;font-size:11px;line-height:1;cursor:pointer;user-select:none}
-.batch-item-pick input{width:14px;height:14px;margin:0;accent-color:#fff;cursor:pointer}
-.batch-item-pick.is-off{opacity:.55;cursor:not-allowed}
+.batch-item-card.is-open{border-color:var(--blue);box-shadow:0 0 0 2px rgba(37,99,235,.28)}
+/* 勾选框浮在缩略图左上角，不占卡片布局；producing / 下载失败的条目不给勾 */
+.batch-item-pick{position:absolute;top:5px;left:5px;z-index:2;display:flex;align-items:center;gap:4px;padding:2px 4px;border-radius:6px;background:rgba(15,30,60,.62);color:#fff;font-size:11px;line-height:1;cursor:pointer;user-select:none}
+.batch-item-pick input{width:13px;height:13px;margin:0;accent-color:#fff;cursor:pointer}
+.batch-item-pick.is-off{opacity:.5;cursor:not-allowed}
 .batch-item-pick.is-off input{cursor:not-allowed}
-.batch-item-card[data-state="done"]{border-left-color:var(--green)}
-.batch-item-card[data-state="failed"]{border-left-color:var(--red)}
-.batch-item-card[data-state="producing"]{border-left-color:var(--blue)}
-.batch-item-media{position:relative;display:grid;place-items:center;aspect-ratio:16/10;background:color-mix(in srgb,var(--bg) 65%,white);border-bottom:1px solid var(--line);cursor:default}
-/* ▶ 现在只是"可悬浮预览"的视觉提示，不参与交互（悬停整块媒体区即出预览） */
-.batch-item-play{display:grid;place-items:center;width:32px;height:32px;padding:0;border:1px solid var(--line-strong);border-radius:50%;background:var(--paper);color:var(--blue);font-size:11px;line-height:1;pointer-events:none}
-.batch-item-media-note{padding:0 10px;font-size:11px;line-height:1.5;color:var(--muted);text-align:center}
+/* 缩略图按成片比例 9:16，小卡片才不至于横着占地方 */
+.batch-item-media{position:relative;display:grid;place-items:center;aspect-ratio:9/16;background:color-mix(in srgb,var(--bg) 65%,white);border-bottom:1px solid var(--line)}
+.batch-item-play{display:grid;place-items:center;width:28px;height:28px;padding:0;border:1px solid var(--line-strong);border-radius:50%;background:var(--paper);color:var(--blue);font-size:10px;line-height:1;pointer-events:none}
+.batch-item-media-note{padding:0 7px;font-size:10.5px;line-height:1.45;color:var(--muted);text-align:center}
+.batch-item-foot{display:flex;align-items:center;gap:5px;min-width:0;padding:4px 6px}
+.batch-item-foot b{min-width:0;font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 状态点：右上角，颜色跟状态走，长说明放 title */
+.batch-item-dot{position:absolute;top:6px;right:6px;z-index:2;width:9px;height:9px;border-radius:50%;background:var(--muted);box-shadow:0 0 0 2px rgba(255,255,255,.9)}
+.batch-item-card[data-state="done"] .batch-item-dot{background:var(--green)}
+.batch-item-card[data-state="failed"] .batch-item-dot{background:var(--red)}
+.batch-item-card[data-state="producing"] .batch-item-dot{background:var(--blue)}
+.batch-item-card[data-state="pending"] .batch-item-dot{background:var(--muted)}
+
+/* ---------- 右侧 9:16 预览栏：点小卡片才出现 ---------- */
+.batch-item-panel{display:flex;flex-direction:column;gap:8px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--paper)}
+.batch-item-panel.hidden{display:none}
+.batch-item-panel-head{display:flex;align-items:center;gap:8px;min-width:0}
+.batch-item-panel-head b{min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.batch-item-panel-head .quiet{flex:none;margin-left:auto;min-width:28px;min-height:28px;padding:0 8px;font-size:14px;line-height:1}
+.batch-item-panel-media{display:grid;place-items:center;min-height:0}
+.batch-item-panel-video{display:block;width:100%;aspect-ratio:9/16;max-height:62vh;background:#000;border-radius:8px;object-fit:contain}
+.batch-item-panel-note{margin:0;padding:18px 12px;width:100%;aspect-ratio:9/16;max-height:62vh;display:grid;place-items:center;border:1px dashed var(--line-strong);border-radius:8px;background:var(--bg);font-size:11.5px;line-height:1.6;color:var(--muted);text-align:center}
+.batch-item-panel-sub{margin:0;font-size:11.5px;line-height:1.5;overflow-wrap:anywhere}
+.batch-item-panel-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.batch-item-panel-actions .link-btn,.batch-item-panel-actions .quiet{min-height:28px;padding:2px 10px;font-size:11.5px}
 /* 悬浮预览小窗：挂在 body 上、position:fixed，不占卡片布局；pointer-events:none
    保证鼠标穿过小窗也不会触发 mouseleave 抖动 */
 .batch-hover-preview{position:fixed;z-index:60;pointer-events:none;background:#000;border:1px solid var(--line-strong);border-radius:10px;overflow:hidden;box-shadow:0 10px 28px rgba(15,30,60,.28)}
-.batch-hover-preview video{display:block;width:100%;aspect-ratio:16/10;object-fit:contain;background:#000}
+.batch-hover-preview video{display:block;width:100%;aspect-ratio:9/16;object-fit:contain;background:#000}
 .batch-hover-note{padding:8px 10px;font-size:11px;line-height:1.5;color:var(--amber);background:var(--paper);text-align:center}
-.batch-item-body{display:flex;flex-direction:column;gap:3px;min-width:0;padding:7px 8px}
-.batch-item-title{display:flex;align-items:baseline;gap:5px;min-width:0}
-.batch-item-title b{min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.batch-item-title small{flex:none;font-size:11px;color:var(--muted)}
-.batch-item-tags{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
-.batch-item-tags .status{height:18px;padding:0 5px;font-size:10.5px}
-.batch-item-info{flex:1 1 100%;min-width:0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.batch-item-info.batch-verify-warn{color:var(--amber)}
-.batch-item-actions{display:flex;align-items:center;gap:6px;margin-top:auto;padding:5px 8px;border-top:1px solid var(--line);font-size:11.5px}
-.batch-item-actions .link-btn,.batch-item-actions .quiet{min-height:26px;padding:2px 8px;font-size:11.5px}
-.batch-item-none{font-size:11.5px}
 .batch-more{margin-top:6px}
 .batch-more .quiet{min-height:28px;padding:3px 10px;font-size:11px}
 /* done 条目的质量提示（verify_warn）：是提示，不是失败，状态徽标仍是 done */
