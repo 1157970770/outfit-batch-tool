@@ -1998,8 +1998,11 @@
 
   async function replacePrimaryImage(files) {
     if (b.imageBusy || b.busy || !files || !files.length || !b.current || !b.current.id) return;
+    // 这里只是借 Slots 做本地「选图 + 上传」，slots 初始为空；
+    // replaceIndex=1 会要求已有槽位，必然报「要替换的槽位不存在」。
+    // 先按追加收进临时槽位，上传完再走后端 op=replace 替换槽位 1。
     const slots = [];
-    const result = Slots.appendFiles(slots, files, { replaceIndex: 1 });
+    const result = Slots.appendFiles(slots, files);
     if (result.errors.length) { b.imageError = result.errors.join(' '); renderProduceImages(b.current); return; }
     if (!slots.length) return;
     b.imageBusy = true; b.busy = true; b.imageError = '';
