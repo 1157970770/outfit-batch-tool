@@ -1751,15 +1751,27 @@
     const running = !!txt(batch.active_job_id);
     if (b.promptEditing && editable) {
       const body = el('textarea', 'batch-prompt-edit');
-      body.rows = 6;
+      body.rows = 2;
       body.maxLength = 4000;
       body.spellcheck = false;
       body.value = b.promptDraft;
       body.setAttribute('aria-label', '编辑批次提示词');
+      // 高度跟内容走：点「修改提示词」进来时和点「展开」看到的全文一样高，
+      // 而不是固定 6 行的框（短提示词空一大块、长提示词又得滚动看）。
+      // 上限 70vh，超长的提示词在框内滚动，不把页面顶下去。
+      body.style.resize = 'none';
+      const growEdit = () => {
+        const cap = Math.max(220, Math.round(window.innerHeight * 0.7));
+        body.style.height = 'auto';
+        const needed = body.scrollHeight + 2;
+        body.style.height = `${Math.min(needed, cap)}px`;
+        body.style.overflowY = needed > cap ? 'auto' : 'hidden';
+      };
       const count = el('span', 'muted batch-prompt-count', `${body.value.length} / 4000`);
       body.addEventListener('input', () => {
         b.promptDraft = body.value;   // 4 秒轮询会重渲染，草稿必须实时落回状态，否则输入被冲掉
         count.textContent = `${body.value.length} / 4000`;
+        growEdit();
       });
       const actions = el('div', 'batch-prompt-actions');
       const save = el('button', 'primary btn-sm', '保存提示词');
@@ -1795,6 +1807,8 @@
       });
       actions.append(save, cancel, count);
       block.append(head, body, actions);
+      // 等元素真正挂进页面后再量 scrollHeight，否则量出来是 0
+      requestAnimationFrame(growEdit);
     } else {
       const tools = el('div', 'batch-prompt-tools');
       // 折叠/展开：默认只露两行，长提示词不再把页面顶下去
@@ -1818,8 +1832,8 @@
           b.promptEditing = true;
           renderSummary(batch);
           renderProduce(batch);
-          // 聚焦编辑框，光标落末尾，改起来顺手
-          const body = document.querySelector('.batch-prompt-edit');
+          // 聚焦本块的编辑框（页面上下各有一个提示词块，别抢到另一个上去），光标落末尾
+          const body = block.querySelector('.batch-prompt-edit');
           if (body) { body.focus(); body.setSelectionRange(body.value.length, body.value.length); }
         });
         tools.append(toggle, edit);
