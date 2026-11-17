@@ -153,16 +153,20 @@
     return cell;
   }
 
-  /** 重建槽位 DOM。opts: {compact, readonly, onPick, onRemove} */
+  /** 重建槽位 DOM。opts: {compact, readonly, hideEmpty, inputId, onPick, onRemove} */
   function renderSlots(root, slots, opts = {}) {
     if (!root) return;
     root.replaceChildren();
     root.classList.toggle('slot-grid-compact', !!opts.compact);
+    root.classList.toggle('slot-grid-filled-only', !!opts.hideEmpty);
     root.classList.toggle('is-frozen', !!opts.readonly);
     const primary = el('div', 'slot-grid-primary');
     primary.append(renderCell(slots, 1, opts));
     const detail = el('div', 'slot-grid-detail');
-    for (let index = 2; index <= maxSlots; index += 1) detail.append(renderCell(slots, index, opts));
+    // hideEmpty：只列已绑定的图，空槽不占位（锁定后追加走顶部「追加细节图」按钮）。
+    // 建批次（步骤 A）不传这个开关，仍铺满 10 格供点选。
+    const lastDetail = opts.hideEmpty ? Math.min(maxSlots, slots.length) : maxSlots;
+    for (let index = 2; index <= lastDetail; index += 1) detail.append(renderCell(slots, index, opts));
     root.append(primary, detail);
     if (opts.onPick || opts.onRemove) {
       root.onclick = (event) => {

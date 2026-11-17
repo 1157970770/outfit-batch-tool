@@ -1598,11 +1598,14 @@
     const editable = txt(batch.state) !== 'closed' && !b.busy && !b.slotBusy;
     box.classList.toggle('hidden', !b.current || b.mode !== 'view');
     const entries = batchSlotEntries(batch);
+    // hideEmpty：这页只复盘「已经绑定了哪些图」，空槽不占位；要加图点右上「追加细节图」。
     Slots.renderSlots($('batch-slot-grid'), entries, {
-      compact: true, readonly: !editable,
+      compact: true, hideEmpty: true, readonly: !editable,
       onRemove: editable ? (index) => removeDetailImage(index) : null,
     });
-    $('batch-slot-hint').textContent = `已绑定 ${entries.length} / ${Slots.maxSlots} 张 · 定妆图可在「分批生产」里更换，追加只影响之后的生产`;
+    $('batch-slot-hint').textContent = entries.length
+      ? `已绑定 ${entries.length} / ${Slots.maxSlots} 张（只显示已上传的图） · 定妆图可在「分批生产」里更换，追加只影响之后的生产`
+      : '还没有绑定图片。';
     $('batch-slot-add').disabled = !editable || entries.length >= Slots.maxSlots;
     const error = $('batch-slot-error');
     error.textContent = b.slotError;

@@ -531,19 +531,22 @@
 #batch-slot-grid{grid-template-columns:190px minmax(0,1fr);gap:8px;align-items:start}
 #batch-image-slots .slot-cell.is-primary,
 #batch-slot-grid .slot-cell.is-primary{max-height:140px}
-#batch-image-slots .slot-grid-detail,
-#batch-slot-grid .slot-grid-detail{grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
-#batch-image-slots .slot-cell:not(.is-primary),
-#batch-slot-grid .slot-cell:not(.is-primary){aspect-ratio:auto;height:66px;max-height:66px}
-#batch-image-slots .slot-cell:not(.is-primary) .slot-add,
-#batch-slot-grid .slot-cell:not(.is-primary) .slot-add{font-size:15px}
+#batch-image-slots .slot-grid-detail{grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+#batch-image-slots .slot-cell:not(.is-primary){aspect-ratio:auto;height:66px;max-height:66px}
+#batch-image-slots .slot-cell:not(.is-primary) .slot-add{font-size:15px}
+/* 锁定后的「批次图片」（只列已绑定）：细节图按原比例完整显示，不再 cover 裁掉主体。
+   固定边长 + 自动换行，2 张不会被 5 等分拉成又宽又扁的窄条，9 张也排得下。 */
+#batch-slot-grid .slot-grid-detail{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;grid-template-columns:none}
+#batch-slot-grid .slot-cell:not(.is-primary){flex:0 0 auto;width:112px;height:112px;aspect-ratio:auto;max-height:none}
+#batch-slot-grid .slot-cell:not(.is-primary) img{object-fit:contain}
+/* contain 会留白，用底色托一下，看得出格子边界（定妆图是白底，细节图略灰） */
+#batch-slot-grid .slot-cell:not(.is-primary).is-filled{background:var(--bg);border-color:var(--line-strong)}
 @media (max-width:760px){
   #batch-image-slots,#batch-slot-grid{grid-template-columns:1fr}
-  #batch-image-slots .slot-cell:not(.is-primary),
-  #batch-slot-grid .slot-cell:not(.is-primary){aspect-ratio:1/1;height:auto;max-height:none}
+  #batch-image-slots .slot-cell:not(.is-primary){aspect-ratio:1/1;height:auto;max-height:none}
+  #batch-slot-grid .slot-cell:not(.is-primary){width:84px;height:84px}
 }
 .batch-slot-error{margin:6px 0 0;font-size:11.5px}
-@media (max-width:760px){.batch-slot-manage .slot-grid-detail{grid-template-columns:repeat(4,minmax(0,1fr))}}
 
 /* ---------- 批次表单：说明文字 + 选择图片按钮 ---------- */
 .batch-image-bar{display:flex;align-items:center;gap:10px;margin-top:6px}
