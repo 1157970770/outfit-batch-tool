@@ -107,6 +107,54 @@ def main() -> int:
     check(fake.puts[-1][0] == "prod/output/b.bin", "put_path Key")
     check(fake.puts[-1][1] == b"x" * 1024, "put_path 数据")
 
+    print("网络错误必须可重试（2026-11-17 归档事故回归）：")
+    import app.storage as storage_mod
+    from app.storage import StorageError, StorageNetworkError, _is_retryable
+
+    check(
+        _is_retryable(StorageNetworkError("COS 上传 x 网络错误：EOF occurred in violation of protocol")),
+        "StorageNetworkError 判为可重试",
+    )
+    check(
+        not _is_retryable(StorageError("COS 上传 x 失败：HTTP 403 AccessDenied")),
+        "业务错误仍判为不可重试",
+    )
+
+    slept: list[float] = []
+    real_sleep = storage_mod.time.sleep
+    storage_mod.time.sleep = lambda sec: slept.append(sec)
+    try:
+        class FlakyClient(FakeClient):
+            """前 N 次抛指定异常，之后成功。"""
+
+            def __init__(self, fails: int, exc: Exception):
+                super().__init__()
+                self.fails = fails
+                self.exc = exc
+
+            def put_file(self, key, path, content_type="", headers=None):
+                if self.fails:
+                    self.fails -= 1
+                    raise self.exc
+                return super().put_file(key, path, content_type, headers)
+
+        store.client = FlakyClient(
+            2, StorageNetworkError("COS 上传 k 网络错误：[SSL: UNEXPECTED_EOF_WHILE_READING]"))
+        store.put_path(src, "prod/output/c.bin")
+        check(len(store.client.puts) == 1, "两次 TLS 失败后第 3 次成功（不再一次抖动就判死）")
+        check(slept == [0.5, 1.0], f"指数退避序列 0.5/1.0（实际 {slept}）")
+
+        slept.clear()
+        store.client = FlakyClient(5, StorageError("COS 上传 k 失败：HTTP 403 AccessDenied"))
+        try:
+            store.put_path(src, "prod/output/d.bin")
+            check(False, "403 应当直接失败")
+        except StorageError as exc:
+            check("403" in str(exc), "403 直接抛出，不浪费重试")
+        check(slept == [], "不可重试错误不做退避")
+    finally:
+        storage_mod.time.sleep = real_sleep
+
     print("OK COS 兜底层通过")
     return 0
 

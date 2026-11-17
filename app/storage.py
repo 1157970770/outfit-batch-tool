@@ -41,6 +41,15 @@ class StorageError(RuntimeError):
     """存储层统一异常，message 直接面向用户。"""
 
 
+class StorageNetworkError(StorageError):
+    """传输阶段的网络错误（TLS 断开、连接重置、读超时）。
+
+    单独成一个类是为了让 `_is_retryable` 认得出它：这类错误几乎都是瞬时的，
+    退避一次基本就能成；如果混在 `StorageError` 里，会被判成「不可重试」，
+    一次 TLS 抖动就让归档永久失败（2026-11-17 事故：8 条成片没进 COS）。
+    """
+
+
 def _is_expired(stamp: str) -> bool:
     """判断 tccli 的 expiresAt（ISO8601 或 epoch 秒）是否已过期；判断不了就当没过期。"""
     stamp = (stamp or "").strip()
@@ -314,6 +323,10 @@ def _is_not_found(exc: BaseException) -> bool:
 
 
 def _is_retryable(exc: BaseException) -> bool:
+    # 网络类错误优先判：TLS EOF / 连接重置在 StorageError 体系里也要能重试，
+    # 否则一次抖动 = 永久失败（见 StorageNetworkError 的说明）。
+    if isinstance(exc, StorageNetworkError):
+        return True
     status = _status_code(exc)
     if status is not None:
         return status >= 500 or status in (408, 429)

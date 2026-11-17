@@ -29,9 +29,11 @@ from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
 try:                      # 作为包导入
-    from .storage import StorageConfig, StorageError, _with_retry
+    from .storage import StorageConfig, StorageError, StorageNetworkError, _with_retry
 except ImportError:       # 直接运行时
-    from storage import StorageConfig, StorageError, _with_retry  # type: ignore
+    from storage import (  # type: ignore
+        StorageConfig, StorageError, StorageNetworkError, _with_retry,
+    )
 
 
 class CosRestClient:
@@ -123,7 +125,8 @@ class CosRestClient:
             body = exc.read().decode("utf-8", "replace")[:400]
             raise StorageError(f"COS 上传 {key} 失败：HTTP {exc.code} {body}") from None
         except urllib.error.URLError as exc:
-            raise StorageError(f"COS 上传 {key} 网络错误：{exc.reason}") from None
+            # 网络错误必须能重试：TLS EOF / 连接重置是瞬时的，退避一次多半就好。
+            raise StorageNetworkError(f"COS 上传 {key} 网络错误：{exc.reason}") from None
 
     def put_file(self, key: str, path: str | Path, content_type: str = "",
                  headers: dict | None = None) -> str:
@@ -166,7 +169,7 @@ class CosRestClient:
             message = exc.read().decode("utf-8", "replace")[:200]
             raise StorageError(f"COS 打标签失败：HTTP {exc.code} {message}") from None
         except urllib.error.URLError as exc:
-            raise StorageError(f"COS 打标签网络错误：{exc.reason}") from None
+            raise StorageNetworkError(f"COS 打标签网络错误：{exc.reason}") from None
 
     def list_prefix(self, prefix: str, limit: int = 1000) -> list[dict]:
         """GET bucket（ListObjects）：按前缀列举对象，返回 [{key, size}]。
@@ -196,7 +199,7 @@ class CosRestClient:
                 body = exc.read().decode("utf-8", "replace")[:200]
                 raise StorageError(f"COS 列举失败：HTTP {exc.code} {body}") from None
             except urllib.error.URLError as exc:
-                raise StorageError(f"COS 列举网络错误：{exc.reason}") from None
+                raise StorageNetworkError(f"COS 列举网络错误：{exc.reason}") from None
             # COS 的 ListBucketResult 实际不带 namespace（根标签就是 ListBucketResult）。
             # 早期写法把根标签当 namespace 拼成 {ListBucketResult}Contents，导致 findall
             # 永远匹配不到 → list_prefix 恒返回空（去重/清理/列举全部静默失效）。
