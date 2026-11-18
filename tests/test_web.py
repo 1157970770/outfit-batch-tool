@@ -248,11 +248,11 @@ def main() -> int:
         assert usage_rows["alice"]["estimated_cost"] > 0, usage_rows["alice"]
         assert usage_body["totals"]["estimated_cost"] > 0, usage_body["totals"]
 
-        # 按任务分类统计：试跑任务没有分类，统一归「未分类」；分类合计必须与 totals 对齐
+        # 按任务分类统计：试跑（无批次）任务自动落「试跑」分类；分类合计必须与 totals 对齐
         assert set(usage_body) >= {"accounts", "categories", "totals"}, usage_body.keys()
         usage_cats = {row["category"]: row for row in usage_body["categories"]}
-        assert set(usage_cats) == {"未分类"}, usage_cats
-        assert usage_cats["未分类"]["items"] == usage_body["totals"]["items"], usage_cats
+        assert set(usage_cats) == {"试跑"}, usage_cats
+        assert usage_cats["试跑"]["items"] == usage_body["totals"]["items"], usage_cats
         assert sum(row["estimated_cost"] for row in usage_body["categories"]) == \
             usage_body["totals"]["estimated_cost"], usage_body["categories"]
         for row in usage_body["categories"]:
@@ -267,12 +267,12 @@ def main() -> int:
         assert item["template_id"] == "001" and item["template_name"] == "测试场景", item
         assert item["status"] == "success" and item["estimated_cost"], item
         assert item["cost_source"] == "record", item
-        assert item["category"] == "未分类", item          # 试跑任务没有分类，明细里显式归桶
+        assert item["category"] == "试跑", item           # 试跑任务自动落「试跑」分类
         assert work_data["total_cost"] > 0, work_data
         code, _, csv_raw = call(admin, base, "/api/admin/accounts/alice/work.csv")
         assert code == 200, code
         assert "模板ID".encode("utf-8") in csv_raw and b"001" in csv_raw, csv_raw[:200]
-        assert "任务分类".encode("utf-8") in csv_raw and "未分类".encode("utf-8") in csv_raw, csv_raw[:300]
+        assert "任务分类".encode("utf-8") in csv_raw and "试跑".encode("utf-8") in csv_raw, csv_raw[:300]
 
         # 历史任务没有落金额时，按当前单价回算（cost_source=derived）
         record = app.jobs.jobs[job_id]["records"][0]

@@ -148,6 +148,11 @@ def clean_style_no(value) -> str:
 # 绝不能把它们的消耗从报表里丢掉。口径定义在 app/billing.py，这里只做别名。
 UNCATEGORIZED = billing.UNCATEGORIZED
 
+# 试跑页直发的任务（没有批次）自动落的分类：它们不是某条业务线的产量，
+# 但消耗必须单独可见——混进「未分类」会和真正的历史遗留撞在同一个桶里。
+# 只在建任务时写入，老 job 的空分类仍然折算成 UNCATEGORIZED（不臆造历史）。
+TRY_RUN_CATEGORY = "试跑"
+
 
 def clean_category(value) -> str:
     """任务分类是有限枚举，合法性由 BatchManager.create 把关；这里只做去噪与截断。
@@ -394,7 +399,7 @@ class JobManager:
         tags：6 栏位标签（上衣必填）；style_no：v0.9.0 旧字段，读老批次时兜底，
         两者都缺时报错——云端归档路径必须有上衣款号。
         category：任务分类（批次生产时由批次原样带入），管理端按它汇总消耗；
-        试跑没有分类，留空。
+        试跑没有批次，未显式传分类时自动落 TRY_RUN_CATEGORY（「试跑」）。
         """
         slots = normalize_images(images, image_path, image_name)
         if not slots:
@@ -453,7 +458,10 @@ class JobManager:
             # 旧款号字段：只服务 v0.9.0 老数据展示，新任务不再写入。
             "style_no": clean_style_no(style_no),
             # 任务分类：把生成那一刻的分类快照进 job，批次日后被删也不影响分类统计。
-            "category": clean_category(category),
+            # 试跑（无 batch_ref）且没显式传分类时落「试跑」，不再留空——否则每天新增的
+            # 试跑消耗会和 11-11 之前的历史遗留混进同一个「未分类」桶里，越攒越看不懂。
+            "category": clean_category(category)
+            or ("" if str(batch_ref or "").strip() else TRY_RUN_CATEGORY),
             # small = 快速通道（≤small_lane_items 条）；big = 走大批量队列。
             "lane": lane,
         }
