@@ -50,6 +50,7 @@ REQUIRED = [
     "test_web_tags",
     "test_web",
     "test_web_tag_api",
+    "test_frontend_copy",
     "test_web_multi_images",
     "test_web_ps",
     "test_imagegen",

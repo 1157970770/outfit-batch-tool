@@ -272,9 +272,10 @@ python tests/test_imagegen.py    # 生图 tab：选项下发 / 参数校验 / �
 python tests/test_videogen.py    # 自由视频 tab：选项 / 文生·图生·视频编辑 / 校验 / 权限 / 取消 / 删除
 python tests/test_data_mirror.py # 生产数据镜像：行数/路径、与 usage_for() 口径对平、脱敏、增量、坏库重建
 python tests/test_style_board.py # 款号定妆图对照表：分组口径 / 只读边界 / 权限 / 图片直读 / 配置回退
+python tests/test_frontend_copy.py # 前端剪贴板：全站复制只走 copyText，且必须带 execCommand 兜底
 ```
 
-`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频、数据镜像与款号对照表端到端（36 套，含 `test_style_board`、`test_path_relocate`、`test_manifest_recovery`、`test_submit_guard`），全部离线运行。
+`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频、数据镜像与款号对照表端到端（37 套，含 `test_style_board`、`test_frontend_copy`、`test_path_relocate`、`test_manifest_recovery`、`test_submit_guard`），全部离线运行。
 
 > `test_manifest_recovery` 锁的是 2026-11-16 那次事故的三条防线：云端 manifest 拉取失败**不许清空**内存索引、
 > `web-data/manifest-cache.json` 缓存兜底、索引为空时后台自动重试自愈。改 `WebApplication._pull_manifest` /

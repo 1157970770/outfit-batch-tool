@@ -460,20 +460,28 @@
       toast(text);
     },
   });
-  // 局域网 http 不是安全上下文，navigator.clipboard 不可用，统一退回 execCommand。
+  // 局域网 http 不是安全上下文，navigator.clipboard 不可用；即使可用也可能因文档
+  // 未聚焦 / 权限被拒（NotAllowedError）而 reject。两条路都兜住，全站复制都走这里。
   async function copyText(text) {
+    const value = String(text ?? '');
     if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return;
+      try { await navigator.clipboard.writeText(value); return; }
+      catch (_) { /* 落到下面的 execCommand 兜底 */ }
     }
     const area = document.createElement('textarea');
-    area.value = text;
+    area.value = value;
     area.setAttribute('readonly', '');
-    area.style.cssText = 'position:fixed;top:-1000px;left:-1000px;opacity:0';
+    // 不能只靠 top:-1000px：部分浏览器把移出视口的元素当不可见，select() 选不中，copy 直接返回 false。
+    area.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0';
+    const active = document.activeElement;
     document.body.append(area);
     area.select();
+    area.setSelectionRange(0, value.length);
     let copied = false;
-    try { copied = document.execCommand('copy'); } finally { area.remove(); }
+    try { copied = document.execCommand('copy'); } finally {
+      area.remove();
+      if (active && typeof active.focus === 'function') active.focus();
+    }
     if (!copied) throw new Error('浏览器不允许复制，请手动选中文本');
   }
   $('copy-prompt').addEventListener('click', async () => {
@@ -628,13 +636,18 @@
     promptSum.textContent = `提示词${job.prompt_id ? ` ${job.prompt_id}` : ''}${runInfo}${changed}`;
     const promptBody = document.createElement('pre'); promptBody.className = 'detail-prompt-body';
     promptBody.textContent = job.prompt || '（这条任务没有记录提示词）';
+    // 复制走 copyText：这里以前直接调 navigator.clipboard，局域网 http（非安全上下文）
+    // 下该 API 不存在，点一次就报「复制失败」；空格子里的占位文案也不该被复制走。
     const promptCopy = document.createElement('button'); promptCopy.className = 'quiet btn-sm'; promptCopy.type = 'button'; promptCopy.textContent = '复制提示词';
+    promptCopy.title = '复制这段提示词，方便粘贴到 RunningHub 复查';
     promptCopy.addEventListener('click', async () => {
+      const text = String(job.prompt || '').trim();
+      if (!text) { toast('这条任务没有记录提示词。'); return; }
       try {
-        await navigator.clipboard.writeText(promptBody.textContent);
+        await copyText(text);
         promptCopy.textContent = '已复制';
         setTimeout(() => { promptCopy.textContent = '复制提示词'; }, 1500);
-      } catch (err) { toast('复制失败，请手动选中文本。'); }
+      } catch (err) { toast(`复制失败：${err.message || '请手动选中文本'}`); }
     });
     promptBox.append(promptSum, promptBody, promptCopy);
     root.append(promptBox);
@@ -1284,7 +1297,8 @@
   });
 
   // 供 batch.js 复用：同一套 api 封装、共享 state、同一个详情面板。
-  window.OutfitApp = { api, toast, state, switchView, openJob, refreshFlatJobs, statusText,
+  // copyText 一并暴露：其它页面（款号对照表等）别再各写一套 clipboard 逻辑。
+  window.OutfitApp = { api, toast, state, switchView, openJob, refreshFlatJobs, statusText, copyText,
     smallHistory: (id) => smallHistories[id], setCreatePane, applyRerun,
     collectTagSlots, fillTagSlots, tagSummaryText, TAG_LABELS,
     // 标签页改完标签/弃用后要刷新小批量页的模板下拉，否则仍能选到已弃用的场景

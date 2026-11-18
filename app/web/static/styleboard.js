@@ -260,20 +260,26 @@
   async function copyPrompt(batchId) {
     const entry = state.index.get(batchId);
     if (!entry || !entry.prompt) return;
+    const toast = (text) => { if (window.OutfitApp && window.OutfitApp.toast) window.OutfitApp.toast(text); };
     try {
-      await navigator.clipboard.writeText(entry.prompt);
-      if (window.OutfitApp && window.OutfitApp.toast) window.OutfitApp.toast('提示词已复制');
-    } catch (_) {
-      // 非安全上下文（局域网 http）没有 clipboard API：退到临时 textarea + execCommand。
-      const area = document.createElement('textarea');
-      area.value = entry.prompt;
-      area.style.position = 'fixed';
-      area.style.opacity = '0';
-      document.body.appendChild(area);
-      area.select();
-      try { document.execCommand('copy'); } catch (__) { /* 下面统一提示失败 */ }
-      area.remove();
-      if (window.OutfitApp && window.OutfitApp.toast) window.OutfitApp.toast('提示词已复制');
+      const shared = window.OutfitApp && window.OutfitApp.copyText;
+      if (shared) { await shared(entry.prompt); }
+      else {
+        // app.js 未加载时的兜底：非安全上下文（局域网 http）没有 clipboard API，退到 execCommand。
+        const area = document.createElement('textarea');
+        area.value = entry.prompt;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        let copied = false;
+        try { copied = document.execCommand('copy'); } finally { area.remove(); }
+        if (!copied) throw new Error('浏览器不允许复制，请手动选中文本');
+      }
+      toast('提示词已复制');
+    } catch (err) {
+      // 以前这里无论成败都提示「已复制」，用户以为复制成功、粘贴出来是空的。
+      toast(`复制失败：${(err && err.message) || '请手动选中文本'}`);
     }
   }
 
