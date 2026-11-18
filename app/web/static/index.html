@@ -144,6 +144,16 @@
               <label class="field">画质<select id="resolution"><option value="480P" selected>480P 标准</option><option value="720P">720P 高清</option></select></label>
               <label class="field">时长<select id="duration"><option value="5" selected>5 秒</option><option value="-1">跟随场景</option></select></label>
             </div>
+            <label class="batch-toggle batch-audio-toggle"><input id="opt-audio" type="checkbox"><span>生成声音（配音，默认关；开关同价）</span></label>
+            <div class="field audio-ref-field">
+              <span>参考音源（可选：让生成的声音参考这段音频；单段 1–15 秒，来自管理页音源库）</span>
+              <div class="audio-ref-line">
+                <select id="audio-ref-select"><option value="">不使用参考音源</option></select>
+                <button id="audio-ref-play" class="quiet btn-sm" type="button" title="试听当前选择的音源">试听</button>
+              </div>
+              <small id="audio-ref-hint" class="muted">音源库为空时，请管理员到「管理 → 参考音源库」上传。</small>
+              <audio id="audio-ref-player" class="hidden" preload="none"></audio>
+            </div>
             <p class="panel-note">≤3 条走快速通道：独立在飞名额，不会排在大批量后面。</p>
           </article>
 
@@ -218,6 +228,7 @@
                 <label class="field">画质<select id="batch-resolution"><option value="480P" selected>标准 480P</option><option value="720P">高清 720P</option></select></label>
                 <label class="field">输出时长<select id="batch-duration" title="自适应：模板 ≥7 秒按 7 秒出、4–7 秒跟随模板、短于 4 秒按 4 秒出"><option value="adaptive" selected>自适应（≤7 秒，短模板跟随）</option><option value="fixed">7 秒（固定）</option></select></label>
               </div>
+              <label class="batch-toggle"><input id="batch-audio" type="checkbox"><span>生成声音（配音，默认关；建批次时冻结，开关同价）</span></label>
               <label class="field prompt-editor-label">批次提示词（整批共用，可按需要微调）<textarea id="batch-prompt-body" rows="6" maxlength="4000" spellcheck="false"></textarea></label>
               <div class="prompt-meta"><span>提示词保存到批次上，之后每次分批生产都用这一份，不随单次改动。</span><span id="batch-prompt-length">0 / 4000</span></div>
               <p id="batch-create-error" class="error hidden"></p>
@@ -859,6 +870,18 @@
             <label class="field">提示词正文<textarea id="prompt-admin-body" rows="6" maxlength="4000" required spellcheck="false" placeholder="支持「图1…图10」指代上传的图片；最多 4000 字"></textarea></label>
             <div class="prompt-admin-actions"><span id="prompt-admin-count" class="muted">0 / 4000</span><button id="prompt-admin-cancel" class="quiet btn-sm" type="button">取消</button><button class="primary btn-sm" type="submit">保存</button></div>
           </form>
+        </article>
+        <article class="card admin-audio">
+          <div class="section-head">
+            <div><h3>参考音源库</h3><p class="muted">上传参考音频（MP3 / WAV，单段 1–15 秒、≤15MB），文件存 COS；小批量「试跑」页可选中其中一条作为声音参考。开关同价，不额外计费。</p></div>
+          </div>
+          <div class="audio-upload-row">
+            <input id="audio-file" type="file" accept=".mp3,.wav,audio/mpeg,audio/wav">
+            <input id="audio-name" maxlength="60" placeholder="显示名称（可选，默认用文件名）" autocomplete="off">
+            <button id="audio-upload-btn" class="primary btn-sm" type="button">上传到音源库</button>
+          </div>
+          <p id="audio-upload-note" class="muted">同一份文件重复上传不会重复占用空间（按指纹去重）。</p>
+          <div id="audio-refs-list" class="audio-refs-list"></div>
         </article>
         <article class="card admin-users"><h3>添加使用者</h3><form id="add-user-form" class="user-form"><label>账号<input name="username" minlength="2" maxlength="32" required></label><label>初始密码<input name="password" type="password" minlength="8" required></label><label>权限<select name="role"><option value="user">普通使用者</option><option value="admin">管理员</option></select></label><button class="primary" type="submit">添加账号</button></form><p class="muted">密码只保存在本机。账号变更会立即生效。</p><div id="users-list" class="record-list"></div></article>
       </section>

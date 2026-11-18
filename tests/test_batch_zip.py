@@ -160,6 +160,19 @@ def main() -> int:
         assert not any("/" in name or ".." in name for name in names), names
         print("  ✓ 完整收集：多轮成功视频与批次零头都进包，路径穿越记录被排除")
 
+        # 单轮下载：run_no 与历史页轮次条同口径，只收这一轮的成功成片。
+        run1 = batches.batch_videos("B1", alice, 1)
+        assert [n for n, _ in run1["files"]] == ["001.mp4"], run1
+        run2 = batches.batch_videos("B1", alice, 2)
+        assert [n for n, _ in run2["files"]] == ["002.mp4", "003.mp4"], run2
+        assert run2["run_no"] == 2 and run2["batch_no"] == "AW26-001", run2
+        assert all(path.parent.name == "job2" for _, path in run2["files"]), run2
+        assert [n for n, _ in batches.batch_videos("B1", alice, 3)["files"]] == ["004.mp4"], "零头轮"
+        assert batches.batch_videos("B1", alice, 4)["files"] == [], "路径穿越轮没有可下的文件"
+        expect_error(lambda: batches.batch_videos("B1", alice, 9), 404, "越界轮次")
+        expect_error(lambda: batches.batch_videos("B1", alice, -1), 404, "负数轮次")
+        print("  ✓ 单轮收集：按轮次号只取该轮成片，越界 / 负数轮次 404")
+
         # probe 只读不写盘：前端先拿 count，再触发真正的下载。
         tmp_dir = Path(settings.data_dir) / "tmp"
         before = sorted(p.name for p in tmp_dir.glob("*.zip")) if tmp_dir.is_dir() else []
@@ -209,6 +222,8 @@ def main() -> int:
         make_batch(batches, "B4", "alice", runs=[],
                    items=[{"template_id": "006", "state": "done", "job_id": "jobOld"}])
         assert [n for n, _ in batches.batch_videos("B4", alice)["files"]] == ["006.mp4"]
+        # 没有 runs 就没有轮次可拆：单轮下载 404，整批下载照常可用。
+        expect_error(lambda: batches.batch_videos("B4", alice, 1), 404, "无 runs 的单轮下载")
         print("  ✓ 兼容：老批次无 runs 时按 items / batch_ref 兜底")
 
         # 勾选重跑：同一模板出过两版，两版都要下载；只有「已有原片」的那版加 CP。
@@ -241,6 +256,12 @@ def main() -> int:
         assert rerun_files["CP-006-2.mp4"].parent.name == "jobRerun2", rerun_files
         assert rerun_files["007.mp4"].parent.name == "jobRerun3", rerun_files
         print("  ✓ 重跑：原片与重跑版都下载，只有已有原片的版本加 CP，首次补生产用原名")
+
+        # 单轮下载沿用整批的命名：重跑版单独下也带 CP，与整包里的名字一致。
+        assert [n for n, _ in batches.batch_videos("B5", alice, 2)["files"]] == ["CP-006.mp4"]
+        assert [n for n, _ in batches.batch_videos("B5", alice, 3)["files"]] == ["CP-006-2.mp4"]
+        assert [n for n, _ in batches.batch_videos("B5", alice, 4)["files"]] == ["007.mp4"]
+        print("  ✓ 单轮命名：与整批口径一致（重跑版带 CP，首次补生产用原名）")
 
         # ---------- HTTP：probe / 真实 zip / 权限 / 试跑拒绝
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
@@ -335,6 +356,73 @@ def main() -> int:
         # 空批次建任务：404 而不是空 zip。
         assert call(alice_op, base, "/api/batches/B3/files.zip/jobs", "POST", {})[0] == 404
         print("  ✓ 异步打包：建任务 / 连点复用 / 轮询到 ready / 下载 / 重下 / 跨账户 404 / 坏 token 404")
+
+        # ---------- 复用边界：清单变了必须重打，不能拿旧包顶新包
+        # 2026-11-18 用户反馈：只生产了 20 条时点过一次整批下载，等 70 条都好了再点，
+        # 拿到的还是那个 20 条的旧包（服务端只比批次/账户/范围，没比清单，成品包留 6 小时）。
+        write_job(settings, manager, "jobLate", "alice",
+                  [{"id": "008", "status": "success"}], out_root=out_root, batch_ref="B1")
+        with batches.mutex:
+            batches.batches["B1"]["runs"].append({"job_id": "jobLate"})
+        code, _, raw = call(alice_op, base, "/api/batches/B1/files.zip/jobs", "POST", {})
+        grown = json.loads(raw.decode("utf-8"))
+        assert code == 200 and grown["total"] == 5, (code, grown)
+        assert grown["token"] != token, "清单变了还复用旧包：后出的片会整片漏掉"
+        # 旧 token 立即失效（已从登记表摘掉），不会再有人下到只有 4 条的那版
+        assert call(alice_op, base, f"/api/batches/B1/files.zip/jobs/{token}/status")[0] == 404
+        # 同一清单再点一次照旧复用：正常连点两下不该重复打包
+        code, _, raw = call(alice_op, base, "/api/batches/B1/files.zip/jobs", "POST", {})
+        assert code == 200 and json.loads(raw.decode("utf-8"))["token"] == grown["token"]
+        deadline = time.time() + 20
+        state = grown
+        while time.time() < deadline and state["state"] == "building":
+            state = json.loads(call(alice_op, base,
+                                    f"/api/batches/B1/files.zip/jobs/{grown['token']}/status"
+                                    )[2].decode("utf-8"))
+            time.sleep(0.05)
+        assert state["state"] == "ready" and state["done"] == 5, state
+        code, _, raw = call(alice_op, base, f"/api/batches/B1/files.zip/jobs/{grown['token']}")
+        assert code == 200 and raw[:2] == b"PK", (code, raw[:80])
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            assert "008.mp4" in zf.namelist(), zf.namelist()
+        print("  ✓ 清单变了重打包：后出的片会进新包（旧 token 作废），清单没变仍复用")
+
+        # ---------- 单轮下载：POST body.run=N 只打这一轮，与整批任务各自独立
+        code, _, raw = call(alice_op, base, "/api/batches/B1/files.zip/jobs", "POST", {"run": 2})
+        run_task = json.loads(raw.decode("utf-8"))
+        assert code == 200 and run_task["total"] == 2, (code, run_task)
+        assert run_task["token"] != grown["token"], "单轮任务不能复用整批任务的包"
+        assert "第2批" in run_task["label"], run_task
+        # 同一轮连点复用（不重新写一遍），整批任务也不被单轮任务顶掉。
+        code, _, raw_again = call(alice_op, base, "/api/batches/B1/files.zip/jobs", "POST", {"run": 2})
+        assert json.loads(raw_again.decode("utf-8"))["token"] == run_task["token"]
+        code, _, raw_whole = call(alice_op, base, "/api/batches/B1/files.zip/jobs", "POST", {})
+        assert (json.loads(raw_whole.decode("utf-8"))["token"] == grown["token"]), \
+            "整批任务仍是原来那个（清单没再变，不重打）"
+
+        run_status = run_task
+        deadline = time.time() + 20
+        while time.time() < deadline and run_status["state"] == "building":
+            code, _, raw = call(alice_op, base,
+                                f"/api/batches/B1/files.zip/jobs/{run_task['token']}/status")
+            assert code == 200, (code, raw[:200])
+            run_status = json.loads(raw.decode("utf-8"))
+            if run_status["state"] == "building":
+                time.sleep(0.05)
+        assert run_status["state"] == "ready" and run_status["done"] == 2, run_status
+
+        code, headers, raw = call(alice_op, base,
+                                  f"/api/batches/B1/files.zip/jobs/{run_task['token']}")
+        assert code == 200 and raw[:2] == b"PK", (code, raw[:80])
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            assert sorted(zf.namelist()) == ["002.mp4", "003.mp4"], zf.namelist()
+            assert zf.read("003.mp4") == b"fake-mp4:job2:003"
+        disp = urllib.parse.unquote(headers.get("Content-Disposition") or "")
+        assert "第2批" in disp and ".zip" in disp, disp
+        # 越界轮次 404；别人的批次 403。
+        assert call(alice_op, base, "/api/batches/B1/files.zip/jobs", "POST", {"run": 99})[0] == 404
+        assert call(bob_op, base, "/api/batches/B1/files.zip/jobs", "POST", {"run": 1})[0] == 403
+        print("  ✓ 单轮下载：只打本轮 / 不复用整批任务 / 文件名带第N批 / 越界 404 / 跨账户 403")
 
         # 单条成片被删：其余照常进包，失败只记进 failed，不让整包变成 500。
         gone = out_root / "job1" / "001.mp4"

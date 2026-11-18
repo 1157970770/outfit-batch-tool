@@ -27,6 +27,8 @@ _STYLE_MAX = 40
 # 1 张定妆图 + 最多 9 张细节图：与 wan_api.MAX_IMAGES 对齐（官方 reference_image 上限）。
 MAX_IMAGE_SLOTS = MAX_IMAGES
 UPLOAD_PATH_RE = re.compile(r"uploads[\\/][0-9a-f]{2}[\\/](?P<id>[0-9a-f]{32})\.[A-Za-z0-9]{1,8}$")
+# 参考音源的签名有效期：排队可能几十分钟，取 24 小时；私有桶链接只在引擎提交那一刻用。
+AUDIO_REF_URL_EXPIRES = 24 * 3600
 
 
 def image_slots(record: dict, data_dir: Path | None = None) -> list[dict]:
@@ -391,6 +393,8 @@ class JobManager:
                # 输出时长策略：fixed = 整批用 duration；adaptive = 逐条按模板解析
                # （≥7s→7、4–7s→跟随模板、<4s→4），见 app.core.resolve_output_duration。
                duration_mode: str = DURATION_MODE_FIXED,
+               audio: bool = False,
+               audio_ref: dict | None = None,
                admin: bool = False, images: list[dict] | None = None) -> dict:
         """建任务并入队。batch_ref 指向批次（老路径为空）；limit_items 覆盖单次条数上限。
 
@@ -400,6 +404,9 @@ class JobManager:
         两者都缺时报错——云端归档路径必须有上衣款号。
         category：任务分类（批次生产时由批次原样带入），管理端按它汇总消耗；
         试跑没有批次，未显式传分类时自动落 TRY_RUN_CATEGORY（「试跑」）。
+        audio：是否让模型生成音轨（配音），默认 False（换装不出声）。
+        audio_ref：参考音源快照（{id,name,key}，来自管理页音源库）；只存 Key，
+        提交时现签 URL，避免把 6 小时签名写进 job 文件后过期。
         """
         slots = normalize_images(images, image_path, image_name)
         if not slots:
@@ -433,6 +440,19 @@ class JobManager:
         job_tags = clean_tags(tags) if tags else ({"top": clean_style_no(style_no)} if clean_style_no(style_no) else {})
         if not job_tags.get("top"):
             raise ValueError("请填写「上衣」款号（云端归档路径按它命名）")
+        # 参考音源只存 Key：文件在 COS 私有桶里，提交时现签 URL。COS 关掉就没法出链接。
+        audio_ref_snap = None
+        if audio_ref:
+            key = str(audio_ref.get("key") or "").strip()
+            if not key:
+                raise ValueError("参考音源无效，请重新选择")
+            if not self._cos_available():
+                raise ValueError("参考音源需要启用 COS（server/config.json → cos.enabled）")
+            audio_ref_snap = {
+                "id": str(audio_ref.get("id") or ""),
+                "name": str(audio_ref.get("name") or "")[:60],
+                "key": key,
+            }
         # 快速通道：3 条及以下的小批量独立排队，可与本人的大批量并行。
         lane = "small" if len(templates) <= self.settings.small_lane_items else "big"
         job_id = uuid.uuid4().hex[:12]
@@ -448,6 +468,10 @@ class JobManager:
             "prompt_id": prompt_id, "prompt": prompt,
             "templates": templates, "template_ids": [str(t["id"]) for t in templates],
             "resolution": resolution, "duration": duration, "duration_mode": duration_mode,
+            # 是否让模型生成音轨（配音）。换装默认 False；试跑/批次勾选后才 True。
+            "audio": bool(audio),
+            # 参考音源快照（id/name/key）；没有就是 None，老数据同样缺这个键。
+            "audio_ref": audio_ref_snap,
             "total": len(templates),
             "done": 0, "records": [], "summary": None, "message": "已排队，开始前可取消。",
             "out_dir": "", "log_tail": [], "cancel_requested": False,
@@ -697,6 +721,15 @@ class JobManager:
         concurrency = self.settings.max_concurrency
         job_slots = image_slots(job, self.root)
         job_image_paths = [s["path"] for s in job_slots]
+        # 参考音源：job 里只存 COS Key，提交前现签 URL（私有桶，签名会过期，
+        # 不能把「建任务那一刻」的链接写进 job 文件）。
+        audio_urls: list[str] = []
+        audio_ref = job.get("audio_ref") or {}
+        if isinstance(audio_ref, dict) and audio_ref.get("key") and output_store is not None:
+            try:
+                audio_urls = [str(output_store.sign_url(str(audio_ref["key"]), AUDIO_REF_URL_EXPIRES))]
+            except Exception:  # noqa: BLE001 - 签名失败只影响参考音源，不阻断整条任务
+                audio_urls = []
         return BatchSpec(
             batch_id=Path(job["out_dir"]).name,
             image_path=job_image_paths[0] if job_image_paths else "",
@@ -707,6 +740,9 @@ class JobManager:
             model=str(cfg.get("WAN_MODEL") or "wan3.0-video"), mode="edit",
             resolution=job["resolution"], duration=job["duration"],
             duration_mode=str(job.get("duration_mode") or DURATION_MODE_FIXED),
+            # 老 job 没有 audio 字段 → False，与改动前的「换装不出声」一致。
+            audio=bool(job.get("audio")),
+            audio_urls=audio_urls,
             aspect_ratio=cfg.get("WAN_DEFAULT_RATIO"), concurrency=concurrency,
             submit_max_parallel=self.settings.submit_max_parallel,
             submit_min_interval=self.settings.submit_min_interval,
@@ -973,6 +1009,10 @@ class JobManager:
                                tags=dict(source.get("tags") or {}), style_no=str(source.get("style_no") or ""),
                                # 策略必须透传：漏了会让「自适应」的失败重试退回固定 7 秒。
                                duration_mode=str(source.get("duration_mode") or ""),
+                               # 声音开关同样透传（老任务没有该字段 → False）。
+                               audio=bool(source.get("audio")),
+                               # 参考音源也透传：只带 id/name/key，URL 由 _build_spec 现签。
+                               audio_ref=dict(source.get("audio_ref") or {}) or None,
                                admin=admin, images=slots)
 
     def cancel(self, job_id: str) -> bool:
@@ -1244,12 +1284,18 @@ class JobManager:
                 "id", "owner", "status", "created_at", "started_at", "finished_at",
                 "batch_id",                 "batch_ref", "image_name", "prompt_id", "template_ids", "resolution",
                 "category",
-                "duration", "duration_mode", "total", "done", "message", "log_tail", "cancel_requested",
+                "duration", "duration_mode", "audio", "total", "done", "message", "log_tail", "cancel_requested",
                 "lane", "style_no", "tags")}
             # 复查超时任务（P0）的进度：前端据此显示「已复查 3/23」并保持轮询。
             state = job.get("recheck")
             safe["recheck"] = dict(state) if isinstance(state, dict) else None
             safe["batch_ref"] = str(safe.get("batch_ref") or "")
+            # 老 job 没有 audio 字段：API 一律回布尔，前端/报表不用区分 null 与 false。
+            safe["audio"] = bool(job.get("audio"))
+            # 参考音源只回显 id/name（key 是 COS 内部路径，不下发）。
+            ref = job.get("audio_ref")
+            safe["audio_ref"] = ({"id": str(ref.get("id") or ""), "name": str(ref.get("name") or "")}
+                                 if isinstance(ref, dict) and ref.get("key") else None)
             # 只下发可访问的缩略 URL 与文件名；images 里有服务器绝对路径，绝不出公网。
             slots = image_slots(job, self.root)
             safe["image_urls"] = [f"/api/uploads/{s['upload_id']}" for s in slots if s.get("upload_id")]

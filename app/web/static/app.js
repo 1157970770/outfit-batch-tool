@@ -1,6 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const state = { user: null, service: {}, prompts: [], templates: [], filteredTemplates: [], tagCategories: [], tagValues: {}, tagFilters: {}, upload: null, jobs: [], selectedJob: null, detailStatus: null, timer: null, detailTimer: null, picked: new Set(), showAll: false, submitting: false, rerunDupWarnOnce: false, ownerFilter: '', adminUsers: [], usageOwner: '', usageRows: [], usageTotal: 0, styleUsed: {}, styleUsedTop: '', styleUsedTimer: 0 };
+  const state = { user: null, service: {}, prompts: [], templates: [], filteredTemplates: [], tagCategories: [], tagValues: {}, tagFilters: {}, upload: null, jobs: [], selectedJob: null, detailStatus: null, timer: null, detailTimer: null, picked: new Set(), showAll: false, submitting: false, rerunDupWarnOnce: false, ownerFilter: '', adminUsers: [], usageOwner: '', usageRows: [], usageTotal: 0, styleUsed: {}, styleUsedTop: '', styleUsedTimer: 0, audioRefs: [] };
   const statusText = { queued: '等待中', running: '正在生成', succeeded: '已完成', partial: '部分失败', failed: '未完成', canceled: '已取消', interrupted: '已中断', invalid: '无效', expired: '过期', unknown: '结果未知', timeout: '等待超时', success: '成功' };
   const esc = (s) => String(s ?? '');
   // 6 栏位款号标签：读取容器内 [data-tag-slot]，返回 {top:...} 形式（空值丢弃）。
@@ -145,6 +145,97 @@
     applyPrompts(data.prompts || []);
   }
 
+  /* ---------------- 参考音源库（管理页上传 / 试跑页选择） ----------------
+     列表来自 /api/bootstrap 的 service.audio_refs；上传/删除后返回新列表，
+     两处视图共用这一个渲染入口，避免「传完了下拉框还是旧的」。 */
+  function audioRefUrl(id) { return `/api/audio-refs/${encodeURIComponent(id)}/file`; }
+  function formatAudioSize(size) {
+    const n = Number(size) || 0;
+    return n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+  function playAudioRef(id) {
+    const player = $('audio-ref-player');
+    if (!player || !id) return;
+    if (player.dataset.refId === id && !player.paused) { player.pause(); return; }
+    if (player.dataset.refId !== id) { player.src = audioRefUrl(id); player.dataset.refId = id; }
+    player.currentTime = 0;
+    player.play().catch(err => toast(`试听失败：${err.message || err}`));
+  }
+  function applyAudioRefs(items) {
+    state.audioRefs = Array.isArray(items) ? items : [];
+    const select = $('audio-ref-select');
+    if (select) {
+      const previous = select.value;
+      select.replaceChildren();
+      const none = document.createElement('option');
+      none.value = ''; none.textContent = state.audioRefs.length ? '不使用参考音源' : '（音源库为空）';
+      select.append(none);
+      state.audioRefs.forEach(item => {
+        const option = document.createElement('option');
+        option.value = item.id;
+        option.textContent = `${item.name || '未命名'}（${formatAudioSize(item.size)}）`;
+        select.append(option);
+      });
+      select.disabled = !state.audioRefs.length;
+      if (previous && state.audioRefs.some(item => item.id === previous)) select.value = previous;
+    }
+    const hint = $('audio-ref-hint');
+    if (hint) hint.textContent = state.audioRefs.length
+      ? `音源库共 ${state.audioRefs.length} 条；选中的音源随任务一起提交，生成的声音会参考它。`
+      : '音源库为空时，请管理员到「管理 → 参考音源库」上传。';
+    if ($('audio-ref-play')) $('audio-ref-play').disabled = !select || !select.value;
+    renderAdminAudioRefs();
+    if (typeof updateSummary === 'function') updateSummary();
+  }
+  function renderAdminAudioRefs() {
+    const root = $('audio-refs-list');
+    if (!root) return;
+    root.replaceChildren();
+    if (!state.audioRefs.length) {
+      const empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = '音源库还是空的：选一个 MP3 / WAV 上传后，试跑页就能选它了。';
+      root.append(empty);
+      return;
+    }
+    for (const item of state.audioRefs) {
+      const row = document.createElement('div');
+      row.className = 'audio-ref-item';
+      const name = document.createElement('b');
+      name.textContent = item.name || '未命名';
+      const info = document.createElement('span');
+      info.className = 'muted';
+      const when = item.created_at ? new Date(item.created_at * 1000).toLocaleString('zh-CN') : '';
+      info.textContent = `${formatAudioSize(item.size)}${when ? ` · ${when}` : ''}${item.owner ? ` · ${item.owner}` : ''}`;
+      const play = document.createElement('button');
+      play.type = 'button'; play.className = 'quiet btn-sm'; play.textContent = '试听';
+      play.addEventListener('click', () => playAudioRef(item.id));
+      const del = document.createElement('button');
+      del.type = 'button'; del.className = 'quiet btn-sm'; del.textContent = '删除';
+      del.addEventListener('click', async () => {
+        if (!confirm(`删除音源「${item.name || '未命名'}」？\n\n文件会从 COS 一起删掉；已经在跑的任务不受影响。`)) return;
+        try {
+          const result = await api(`/api/audio-refs/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+          applyAudioRefs(result.items || []);
+          toast('音源已删除。');
+        } catch (err) { toast(err.message); }
+      });
+      const actions = document.createElement('div');
+      actions.className = 'audio-ref-actions';
+      actions.append(play, del);
+      row.append(name, info, actions);
+      root.append(row);
+    }
+  }
+  function readAudioAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('读取音频失败，请重新选择。'));
+      reader.readAsDataURL(file);
+    });
+  }
+
   async function bootstrap() {
     const data = await api('/api/bootstrap'); state.user = data.user; state.service = data.service; state.prompts = data.prompts || []; showApp();
     // 图片槽位上限以后端为准（官方 reference_image 上限 10），前端不硬编码。
@@ -164,6 +255,7 @@
     else if (!data.service.manifest_warning && data.service.templates_count && !ready) { $('notice').textContent = `${data.service.templates_count} 个场景已标注标签，但都还没上传到云端模板库：现在可以按标签筛选和预览，生成功能要等上传完成。`; $('notice').classList.remove('hidden'); }
     $('count-select').querySelectorAll('option').forEach(o => { if (Number(o.value) > data.service.max_items) o.disabled = true; });
     applyPrompts(state.prompts);
+    applyAudioRefs(data.service.audio_refs || []);
     await loadTemplates(); updateSummary(); await refreshJobs();
     clearInterval(state.timer); state.timer = setInterval(() => { if (!document.hidden) refreshJobs(); }, 3500);
   }
@@ -335,7 +427,17 @@
     $('template-wrap').classList.toggle('hidden', !selected); $('count-wrap').classList.toggle('hidden', selected);
     updateTemplatePreview(); updateSummary();
   }));
-  ['count-select','resolution','duration'].forEach(id => $(id).addEventListener('change', updateSummary));
+  ['count-select','resolution','duration','opt-audio'].forEach(id => $(id).addEventListener('change', updateSummary));
+  // 参考音源下拉：换了选择要同步按钮可用态与摘要里的「参考音源 xxx」。
+  $('audio-ref-select').addEventListener('change', () => {
+    if ($('audio-ref-play')) $('audio-ref-play').disabled = !$('audio-ref-select').value;
+    updateSummary();
+  });
+  $('audio-ref-play').addEventListener('click', () => {
+    const id = $('audio-ref-select').value;
+    if (!id) return toast('先选一条参考音源再试听。');
+    playAudioRef(id);
+  });
   // 数量用小分段控件代替下拉：值仍写进隐藏的 #count-select，
   // 这样上限裁剪、可用场景不足时的禁用逻辑都还能复用原来的 options.disabled。
   function syncCountButtons() {
@@ -429,7 +531,12 @@
     const readyAvailable = state.filteredTemplates.filter(template => template.ready).length;
     $('summary-title').textContent = available ? `准备生成 ${count} 条视频` : '当前标签筛选没有匹配的视频';
     const style = collectTagSlots('style-tags').top || '';
-    const setting = `${$('resolution').value} · ${$('duration').value === '-1' ? '跟随场景时长' : `${$('duration').value} 秒`} · ${prompt ? prompt.title : '标准换装'}${style ? ` · 上衣 ${style}` : ''}${edited ? ' · 已微调提示词' : ''}`;
+    const withAudio = $('opt-audio') && $('opt-audio').checked;
+    const refSelect = $('audio-ref-select');
+    const refItem = refSelect && refSelect.value
+      ? state.audioRefs.find(item => item.id === refSelect.value) : null;
+    const refLabel = refItem ? ` · 参考音源 ${refItem.name || '未命名'}` : '';
+    const setting = `${$('resolution').value} · ${$('duration').value === '-1' ? '跟随场景时长' : `${$('duration').value} 秒`}${withAudio ? ' · 带声音' : ''}${refLabel} · ${prompt ? prompt.title : '标准换装'}${style ? ` · 上衣 ${style}` : ''}${edited ? ' · 已微调提示词' : ''}`;
     $('summary-detail').textContent = `${setting} · 筛选后 ${available} 个场景${available && !readyAvailable ? ' · 尚未上传云端，暂不能生成' : ''}`;
     $('submit-btn').disabled = state.submitting || !available || !readyAvailable || !count || count > available;
     // 数量是分段按钮：值改了还要把高亮同步过去，否则点了没反应（值其实变了）
@@ -538,6 +645,10 @@
       const body = { upload_ids: ids, upload_id: ids[0], selection, count, template_id: pickedIds.join(','),
         tag_filters: state.tagFilters, prompt_id: $('prompt-select').value, prompt: promptBody,
         resolution: $('resolution').value, duration: Number($('duration').value), confirmed: true,
+        // 生成声音（配音）：默认关，勾选后随任务下发到引擎 parameters.audio。
+        audio: !!($('opt-audio') && $('opt-audio').checked),
+        // 参考音源：只传 id，服务端现查 Key 并签 URL（不信任客户端给的路径）。
+        audio_ref_id: ($('audio-ref-select') && $('audio-ref-select').value) || '',
         tags };
       const result = await api('/api/jobs', { method: 'POST', body: JSON.stringify(body) });
       toast('任务已提交，正在排队。');
@@ -1182,6 +1293,27 @@
   }
   $('reload-templates').addEventListener('click', async () => { try { const result = await api('/api/admin/reload-templates', { method: 'POST', body: '{}' }); toast(`已加载 ${result.count} 个视频场景`); await bootstrap(); } catch (err) { toast(err.message); } });
   $('add-user-form').addEventListener('submit', async e => { e.preventDefault(); const form = e.currentTarget; const f = new FormData(form); try { await api('/api/admin/users', { method: 'POST', body: JSON.stringify({ username: f.get('username'), password: f.get('password'), role: f.get('role') }) }); form.reset(); toast('账号已添加。'); await refreshAdmin(); } catch (err) { toast(err.message); } });
+
+  /* 管理端 · 参考音源库：选文件 → base64 → COS；上传/删除都返回整份新列表。 */
+  $('audio-upload-btn').addEventListener('click', async () => {
+    const input = $('audio-file');
+    const file = input.files && input.files[0];
+    if (!file) return toast('请先选择一个 MP3 或 WAV 文件。');
+    if (file.size > 15 * 1024 * 1024) return toast('音频超过 15MB 上限，请先压缩。');
+    const btn = $('audio-upload-btn');
+    btn.disabled = true; btn.textContent = '上传中…';
+    try {
+      const data = await readAudioAsDataUrl(file);
+      const result = await api('/api/audio-refs', {
+        method: 'POST',
+        body: JSON.stringify({ filename: file.name, name: $('audio-name').value.trim(), data }),
+      });
+      applyAudioRefs(result.items || []);
+      input.value = ''; $('audio-name').value = '';
+      toast('参考音源已上传到 COS。');
+    } catch (err) { toast(err.message); }
+    finally { btn.disabled = false; btn.textContent = '上传到音源库'; }
+  });
 
   ['account-from', 'account-to', 'account-status'].forEach(id => $(id).addEventListener('change', () => loadAccount(true)));
   $('account-more').addEventListener('click', () => loadAccount(false));

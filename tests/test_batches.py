@@ -313,6 +313,8 @@ def main() -> int:
         assert re.fullmatch(r"[a-f0-9]{12}", batch_id), batch_id
         assert batch["state"] == "draft" and batch["total_items"] == 0, batch
         assert batch["duration"] == 7 and batch["duration_mode"] == "fixed", batch   # 默认固定 7 秒
+        # 声音默认关（老行为）：批次没传 audio 时公开字段必须是 False。
+        assert batch["audio"] is False, batch
         code, _, dup = call(alice, base, "/api/batches", "POST", {
             "batch_no": "aw26-001", "prompt_id": prompt_id, "prompt": prompt_text,
             "resolution": "720P", "duration": 7, "tags": {"top": "AW26-001"}})
@@ -345,6 +347,24 @@ def main() -> int:
         assert code == 400 and "任务分类" in body(bad_cat)["error"], (code, bad_cat)
         code, _, gone = call(alice, base, f"/api/batches/{necklace_id}", "DELETE")
         assert code == 200, (code, gone)
+
+        # 生成声音：批次级开关，建批次时传 audio=true 要原样冻结并回显（true/"true"/1 都认）。
+        code, _, voiced = call(alice, base, "/api/batches", "POST", {
+            "batch_no": "AW26-VOICE", "prompt_id": prompt_id, "prompt": prompt_text,
+            "resolution": "720P", "duration": 7, "audio": True,
+            "tags": {"top": "AW26-VOICE"}})
+        assert code == 201, (code, voiced)
+        voiced_batch = body(voiced)["batch"]
+        assert voiced_batch["audio"] is True, voiced_batch
+        code, _, voiced_str = call(alice, base, "/api/batches", "POST", {
+            "batch_no": "AW26-VOICE2", "prompt_id": prompt_id, "prompt": prompt_text,
+            "resolution": "720P", "duration": 7, "audio": "true",
+            "tags": {"top": "AW26-VOICE2"}})
+        assert code == 201, (code, voiced_str)
+        assert body(voiced_str)["batch"]["audio"] is True, body(voiced_str)
+        for bid in (voiced_batch["id"], body(voiced_str)["batch"]["id"]):
+            code, _, _ = call(alice, base, f"/api/batches/{bid}", "DELETE")
+            assert code == 200, (code, bid)
 
         code, _, bound = call(alice, base, f"/api/batches/{batch_id}/image", "POST", {"upload_id": upload_id})
         assert code == 200 and body(bound)["image_name"] == "look.png", (code, bound)
@@ -539,6 +559,9 @@ def main() -> int:
         with urllib.request.urlopen(f"{mock_base}/stats", timeout=5) as response:
             mock_state = json.loads(response.read().decode("utf-8"))
         assert mock_state["last_body"]["parameters"]["duration"] == 7, mock_state["last_body"]["parameters"]
+        # 批次没勾「生成声音」→ 组包 parameters.audio 必须仍是 false（换装默认不出声）。
+        assert mock_state["last_body"]["parameters"]["audio"] is False, \
+            mock_state["last_body"]["parameters"]
         batch = wait_batch(alice, base, batch_id,
                            lambda b: b["active_job_id"] == "" and b["producing"] == 0,
                            label="第一批对账")

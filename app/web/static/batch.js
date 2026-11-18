@@ -326,15 +326,27 @@
     });
   }
 
-  async function downloadBatchZip(batchId, button) {
+  async function downloadBatchZip(batchId, button, runNo) {
     const id = txt(batchId);
+    const run = num(runNo);
     if (!id || (button && button.disabled)) return;
     const label = button ? button.textContent : '';
     if (button) { button.disabled = true; button.textContent = '准备中…'; }
     try {
+      // run 为空 = 整批（老行为）；带 run = 只打这一轮，后端按轮次号取该轮 job 的成片。
       const data = await api(`/api/batches/${encodeURIComponent(id)}/files.zip/jobs`,
-        { method: 'POST', body: '{}' });
+        { method: 'POST', body: JSON.stringify(run ? { run } : {}) });
       let entry = zipJobs.get(txt(data.token));
+      // 同一批次同一范围只留最新一条：清单变了（又出了新片）以后，服务端会作废旧 token，
+      // 旧面板留着只会轮询出一条假的「打包任务不存在」，让人以为下载坏了。
+      for (const [oldToken, old] of [...zipJobs]) {
+        if (oldToken === txt(data.token)) continue;
+        if (old.batchId !== id) continue;
+        if (txt((old.data || {}).scope || 'batch') !== txt(data.scope || 'batch')) continue;
+        clearTimeout(old.timer);
+        old.root.remove();
+        zipJobs.delete(oldToken);
+      }
       if (!entry) entry = createZipEntry(data, id, zipPanel());
       entry.data = data;
       renderZipJob(entry);
@@ -345,7 +357,7 @@
         pollZipJob(entry);
       }
     } catch (err) {
-      toast(`整批下载失败：${err.message}`);
+      toast(`${run ? `下载第 ${run} 批` : '整批下载'}失败：${err.message}`);
     } finally {
       if (button && button.isConnected) {
         button.disabled = false;
@@ -584,6 +596,8 @@
     if (txt(batch.resolution)) $('batch-resolution').value = txt(batch.resolution);
     // 输出时长：老批次没有 duration_mode，一律回落到「固定」（按 duration 显示）。
     $('batch-duration').value = DURATION_MODE_OF(batch);
+    // 生成声音：老批次没有该字段，按「关」显示（与改动前的换装不出声一致）。
+    if ($('batch-audio')) $('batch-audio').checked = !!batch.audio;
     const promptId = txt(batch.prompt_id);
     if (promptId && [...$('batch-prompt-select').options].some((option) => option.value === promptId)) {
       $('batch-prompt-select').value = promptId;
@@ -607,6 +621,7 @@
       txt(batch.title) || '',
       txt(batch.resolution) || '—',
       durationText,
+      batch.audio ? '带声音' : '',
       slotCount ? `图片 ${slotCount} 张` : '未绑定定妆图',
     ].filter(Boolean).join(' · ');
     // 查看已有批次：槽位只读，缩略图走 /api/uploads/{id}（后端只给 owner/admin 看）。
@@ -624,6 +639,8 @@
     $('batch-prompt-body').value = '';
     // 新建批次默认「自适应」：短模板跟随、长模板封顶 7 秒，仍可在下拉里改回固定 7 秒。
     $('batch-duration').value = 'adaptive';
+    // 生成声音默认关：新建批次时显式复位，避免沿用上一条记录的勾选状态。
+    if ($('batch-audio')) $('batch-audio').checked = false;
     Slots.resetSlots(b.slots);
     $('batch-image-file').value = '';
     b.slotError = '';
@@ -681,7 +698,7 @@
       }
       const ids = upload.uploadIds;
       btn.textContent = '正在创建批次…';
-      const payload = { batch_no: batchNo, category, title, tags, prompt_id: promptId, prompt: promptBody, resolution, duration: BATCH_DURATION_PARAM, duration_mode: $('batch-duration').value || 'adaptive', upload_ids: ids, upload_id: ids[0] };
+      const payload = { batch_no: batchNo, category, title, tags, prompt_id: promptId, prompt: promptBody, resolution, duration: BATCH_DURATION_PARAM, duration_mode: $('batch-duration').value || 'adaptive', audio: !!($('batch-audio') && $('batch-audio').checked), upload_ids: ids, upload_id: ids[0] };
       const data = await api('/api/batches', { method: 'POST', body: JSON.stringify(payload) });
       if (!data.batch || !data.batch.id) throw new Error('服务端没有返回批次信息，请刷新后重试。');
       Slots.resetSlots(b.slots);          // 上传用的 object URL 用完即释放
@@ -1690,7 +1707,7 @@
       ['批次号', txt(batch.batch_no) || '—'],
       ['状态', BATCH_STATE_TEXT[txt(batch.state)] || txt(batch.state) || '—'],
       // 固定档恒为 duration=7；「自适应」由 duration_mode 表达；-1 只可能来自接口直建的老批次。
-      ['画质 / 时长', `${txt(batch.resolution) || '—'} · ${durationText}`],
+      ['画质 / 时长', `${txt(batch.resolution) || '—'} · ${durationText}${batch.audio ? ' · 带声音' : ''}`],
       ['清单', `${total} 条`],
       ['进度', `已结束 ${done + failed} / ${total}（成功 ${done} · 失败 ${failed}）`],
       ['锁定时间', fmtTime(batch.locked_at)],
@@ -3032,8 +3049,9 @@
     } catch (err) { toast(err.message); }
   }
   /* 轮次条：一个批次按 N 条一批生产了几次，每轮用的提示词是否改过都在这里看。
-     提示词默认折叠 —— 同一批次 5 轮、每段 2000 字，全展开会把明细推到屏幕外。 */
-  function runStrip(runs) {
+     提示词默认折叠 —— 同一批次 5 轮、每段 2000 字，全展开会把明细推到屏幕外。
+     每一轮自带「下载本批」：只打这一轮的成片，省得整批几个 GB 下完再挑。 */
+  function runStrip(runs, batchId) {
     const strip = el('div', 'history-runs');
     strip.append(el('b', 'history-runs-title', `本批次共 ${runs.length} 批生产`));
     runs.forEach((run, index) => {
@@ -3052,7 +3070,6 @@
         badge.title = '这一轮是勾选模板后直接重跑的：同一条模板可能已经出过片，是二次提交';
         head.append(badge);
       }
-      head.append(el('small', null, meta.join(' · ')));
       if (run.prompt_changed) {
         const badge = el('span', 'history-run-badge', '提示词已改');
         badge.title = '这一批用的提示词与上一批不同：同批次里的视频可能不是同一段提示词生成的';
@@ -3064,6 +3081,17 @@
         const badge = el('span', 'history-run-badge', '定妆图已换');
         badge.title = `这一批用的定妆图：${txt(run.image_name) || '（未命名）'}`;
         head.append(badge);
+      }
+      // 单独下载这一轮：只打包本轮成功出片的条目，不牵连别的轮次。
+      if (txt(batchId) && txt(run.job_id)) {
+        const dl = el('button', 'quiet btn-sm history-run-dl', '下载本批');
+        dl.type = 'button';
+        dl.disabled = !num(run.success);
+        dl.title = num(run.success)
+          ? `只下载第 ${num(run.no)} 批成功出片的 ${num(run.success)} 条视频（ZIP），打包进度在右下角`
+          : '这一批没有成功出片的视频，没有可下载的内容';
+        dl.addEventListener('click', () => downloadBatchZip(batchId, dl, num(run.no)));
+        head.append(dl);
       }
       line.append(head);
       if (txt(run.prompt)) {
@@ -3145,7 +3173,7 @@
     }
     // 只生产过一轮的批次不必多一条轮次条：那只是把「第 1/1 批」重复一遍。
     if (detail.runs.length > 1 || detail.runs.some(run => run.prompt_changed)) {
-      body.append(runStrip(detail.runs));
+      body.append(runStrip(detail.runs, key));
     }
     if (detail.imageUrls.length || detail.imageChanges.length) {
       body.append(historyImageBlock(detail));

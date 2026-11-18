@@ -39,6 +39,7 @@ from app.runtime import build_storages
 from app.wan_api import MAX_IMAGES, configure_globals, global_limits
 from app.web.auth import LoginLimiter, SessionSigner, make_password, verify_password
 from app.web.archive_zip import ArchiveZipError, ArchiveZipManager
+from app.web.audio_refs import AudioRefError, AudioRefStore
 from app.web.batch_zip import BatchZipError, BatchZipManager
 from app.web.batches import (PRODUCE_CHOICES, PRODUCE_MIN, TASK_CATEGORIES,
                              BatchError, BatchManager)
@@ -236,6 +237,9 @@ class WebApplication:
         # 自由视频 tab（通用 wan3.0 生产）：独立的落盘目录与队列，不读模板清单、
         # 不占 job 槽位；参考素材（视频/音频）需要 COS，图片可走 Base64。
         self.videogen = VideoGenManager(settings)
+        # 参考音源库（管理页上传、小批量选择）：音频本体进 COS 成品桶，
+        # 清单落 <data_dir>/audio_refs.json；COS 关掉时上传/选择直接不可用。
+        self.audio_refs = AudioRefStore(settings.data_dir, self.output_store)
 
     def resolve_upload(self, upload_id: str, owner: str) -> dict | None:
         """按 upload_id 取上传元数据；归属不符或文件已丢失返回 None。"""
@@ -767,7 +771,10 @@ def make_handler(app: WebApplication):
                                                                      or (app.catalog.tag_workbook_info or {}).get("manifest_warning", "")),
                                                "notice": cfg.get("NOTICE") or "",
                                                "imagegen": app.imagegen.options(),
-                                               "videogen": app.videogen.options()},
+                                               "videogen": app.videogen.options(),
+                                               # 参考音源库列表：试跑页下拉与管理页共用，
+                                               # 每次 bootstrap 现签 URL（6 小时），不必另开请求。
+                                               "audio_refs": app.audio_refs.public()},
                                    "prompts": [{"id": k, "title": v["title"], "body": v["body"]} for k, v in app.prompts.items()]})
             if path == "/api/templates":
                 if not self._user():
@@ -810,6 +817,20 @@ def make_handler(app: WebApplication):
                 except ValueError:
                     limit = 100
                 return self._tags(lambda: tag_api.versions(app, limit))
+            if path == "/api/audio-refs":
+                user = self._user()
+                if not user:
+                    return
+                # 音源库是公共素材：任何登录用户都能看/选，上传与删除在 POST/DELETE 里限管理员。
+                return self._json({"ok": True, "items": app.audio_refs.public(),
+                                   "cos_enabled": app.audio_refs.store() is not None})
+            if path.startswith("/api/audio-refs/"):
+                user = self._user()
+                if not user:
+                    return
+                parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[3] == "file":
+                    return self._audio_ref_file(parts[2])
             if path.startswith("/api/uploads/"):
                 user = self._user()
                 if not user:
@@ -1093,6 +1114,8 @@ def make_handler(app: WebApplication):
                 return self._error(exc, 400)
             if path == "/api/uploads":
                 return self._upload(data, user)
+            if path == "/api/audio-refs":
+                return self._audio_ref_upload(data, user)
             if path == "/api/ps/depurple":
                 return self._ps_depurple(data, user)
             if path == "/api/imagegen/tasks":
@@ -1136,7 +1159,8 @@ def make_handler(app: WebApplication):
                 parts = path.strip("/").split("/")
                 # 整批下载的异步打包：建任务后由后台线程写 zip，前端轮询 .../<token>/status。
                 if len(parts) == 5 and parts[3] == "files.zip" and parts[4] == "jobs":
-                    return self._batch_zip_start(parts[2], user)
+                    # body 里的 run 决定打包范围：不带 = 整批，带 N = 只打第 N 轮。
+                    return self._batch_zip_start(parts[2], user, data)
                 if len(parts) == 4:
                     action = parts[3]
                     if action == "image":
@@ -1261,6 +1285,10 @@ def make_handler(app: WebApplication):
                 parts = path.strip("/").split("/")
                 if len(parts) == 3:
                     return self._batch_delete(parts[2], user)
+            if path.startswith("/api/audio-refs/"):
+                parts = path.strip("/").split("/")
+                if len(parts) == 3:
+                    return self._audio_ref_delete(parts[2], user)
             if path.startswith("/api/admin/users/"):
                 parts = path.strip("/").split("/")
                 if len(parts) == 4:
@@ -1413,6 +1441,61 @@ def make_handler(app: WebApplication):
                                "width": info.get("width"), "height": info.get("height"),
                                "size_mb": info.get("size_mb")}, 201)
 
+        # ---------------------------------------------------------- 参考音源库
+        def _audio_ref_upload(self, data, user):
+            """管理页上传参考音源：base64 → COS（audio-refs/<指纹>），清单落 audio_refs.json。"""
+            if user.get("role") != "admin":
+                return self._error("只有管理员可以上传参考音源。", 403)
+            encoded = str(data.get("data") or "")
+            if "," in encoded and encoded.startswith("data:"):
+                encoded = encoded.split(",", 1)[1]
+            try:
+                raw = base64.b64decode(encoded, validate=True)
+            except Exception:
+                return self._error("音频上传失败，请重新选择文件。")
+            try:
+                app.audio_refs.add(raw, str(data.get("filename") or ""),
+                                   name=str(data.get("name") or ""),
+                                   owner=user["username"])
+            except AudioRefError as exc:
+                return self._error(str(exc), exc.status)
+            return self._json({"ok": True, "items": app.audio_refs.public()}, 201)
+
+        def _audio_ref_delete(self, ref_id, user):
+            if user.get("role") != "admin":
+                return self._error("只有管理员可以删除参考音源。", 403)
+            if not app.audio_refs.delete(ref_id):
+                return self._error("找不到这段参考音源。", 404)
+            return self._json({"ok": True, "items": app.audio_refs.public()})
+
+        def _audio_ref_file(self, ref_id):
+            """试听代理：COS 私有桶，浏览器直接拿签名 URL 会被 CSP（media-src 'self'）挡，
+            所以由本服务转流；音频只有几百 KB～15MB，不值得为它放宽 CSP。"""
+            item = app.audio_refs.get(ref_id)
+            if not item:
+                return self._error("找不到这段参考音源。", 404)
+            store = app.audio_refs.store()
+            if store is None:
+                return self._error("参考音源需要启用 COS。", 503)
+            try:
+                stream = store.read_stream(str(item["key"]))
+            except Exception as exc:  # noqa: BLE001
+                return self._error(f"读取参考音源失败：{exc}", 502)
+            mime = "audio/wav" if str(item.get("key") or "").lower().endswith(".wav") else "audio/mpeg"
+            try:
+                self._headers(mime, int(item.get("size") or 0), 200,
+                              {"Cache-Control": "private, max-age=3600"})
+                if self.command != "HEAD":
+                    shutil.copyfileobj(stream, self.wfile, length=64 * 1024)
+            except OSError:
+                # 拖动进度条 / 切换选择会中途断开连接，属正常，不要写成 500。
+                pass
+            finally:
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
         def _resolve_image_slots(self, data, user, *, allow_empty=False):
             """upload_ids（新，1–10）优先，回退老的单个 upload_id；顺序即槽位顺序。
 
@@ -1471,11 +1554,21 @@ def make_handler(app: WebApplication):
                 quota_error = app.quota_check(user, count)
                 if quota_error:
                     return self._error(quota_error, 403)
+                # 参考音源：前端只传 id，Key/名称从音源库现查，避免客户端伪造 COS 路径。
+                audio_ref = None
+                ref_id = str(data.get("audio_ref_id") or "").strip()
+                if ref_id:
+                    audio_ref = app.audio_refs.get(ref_id)
+                    if audio_ref is None:
+                        return self._error("所选参考音源已不存在，请刷新页面后重选。", 404)
                 job = app.jobs.create(user["username"], Path(slots[0]["path"]), slots[0]["name"], templates,
                                       prompt_id, str(data.get("resolution") or "480P"),
                                       int(data.get("duration") or 5), str(data.get("prompt") or ""),
                                       tags=data.get("tags") if isinstance(data.get("tags"), dict) else None,
                                       style_no=str(data.get("style_no") or ""),
+                                      # 声音开关：默认 False（换装不出声），前端勾选后才传 true。
+                                      audio=bool(data.get("audio")),
+                                      audio_ref=audio_ref,
                                       admin=(user.get("role") == "admin"),
                                       images=slots)
                 return self._json({"ok": True, "job": job}, 201)
@@ -1996,23 +2089,37 @@ def make_handler(app: WebApplication):
             finally:
                 _remove_quiet(result["path"])
 
-        def _batch_zip_start(self, batch_id, user):
+        def _batch_zip_start(self, batch_id, user, data=None):
             """建一个整批打包任务：后台线程逐条写 zip，前端轮询进度。
 
             不在请求里同步打包的原因见 app/web/batch_zip.py 顶部：几十条视频就是
             几个 GB，同步响应期间浏览器只有一个转圈，用户会以为「点了没反应」。
+
+            data.run = N 时只打这一轮（历史页轮次条上的「下载本批」）；不带则打整批。
+            两种范围各自登记一个任务，互不复用（见 BatchZipManager.start 的 scope）。
             """
+            run_no = 0
+            if isinstance(data, dict):
+                try:
+                    run_no = max(0, int(data.get("run") or 0))
+                except (TypeError, ValueError):
+                    run_no = 0
             try:
-                info = app.batches.batch_videos(batch_id, user)
+                info = app.batches.batch_videos(batch_id, user, run_no)
             except BatchError as exc:
                 return self._error(exc, exc.status)
             if not info["files"]:
-                return self._error("暂时没有可下载的视频。", 404)
+                return self._error("这一批暂时没有可下载的视频。" if run_no
+                                   else "暂时没有可下载的视频。", 404)
             label = re.sub(r"[^\w\u4e00-\u9fff.-]+", "-", info["batch_no"]).strip("-")[:60]
+            if run_no:
+                # 打包出的文件名要能一眼看出是第几批：<款号>-<批次号>-第3批-N条-时间.zip
+                label = f"{label}-第{run_no}批" if label else f"第{run_no}批"
             try:
                 task = app.batch_zip.start(info["id"], label or info["id"], info["files"],
                                            owner=str(user.get("username") or ""),
-                                           admin=user.get("role") == "admin")
+                                           admin=user.get("role") == "admin",
+                                           scope=f"run:{run_no}" if run_no else "batch")
             except BatchZipError as exc:
                 return self._error(exc, exc.status)
             return self._json({"ok": True, **task})

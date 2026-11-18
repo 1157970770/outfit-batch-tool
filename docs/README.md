@@ -16,6 +16,8 @@
 | [web-lan.md](web-lan.md) | 局域网部署、访问地址、常见网络问题 | 2026-10 |
 | [dev-runtime-split.md](dev-runtime-split.md) | **运行区/开发区分区**：布局、发布流程、切换与回滚、打标器归属 | 2026-11-06 |
 | [ui-rollback.md](ui-rollback.md) | 界面改版的基线、回滚步骤与改版约定 | 2026-11-02 |
+| [refactor-requirements.md](refactor-requirements.md) | **前后端重构准备**：功能全景盘点、9:16 大预览与标签筛选编辑排版需求、重构硬约束与待决策清单 | 2026-11-17 |
+| [new-project-plan.md](new-project-plan.md) | **新项目重构计划**：独立项目换装 Studio（Vue3 + FastAPI），不动现役网页；新老区别、目标架构、里程碑、迁移与回滚 | 2026-11-17 |
 | [ps-assistant.md](ps-assistant.md) | **PS 助手 tab（去紫）**：算法口径、接口与错误码、结果缓存、像素上限与排障 | 2026-11-09 |
 | [free-video-tab.md](free-video-tab.md) | **自由视频 tab（通用 wan3.0）**：文生/图生/视频编辑、接口、参数口径、数据落盘、并发与计费、已知限制 | 2026-11-10 |
 | [production-data.md](production-data.md) | **生产数据镜像（SQLite 只读副本）**：表/视图字段、金额口径、Python/LLM·Excel·Power BI 接法、新鲜度与排障 | 2026-11-12 |

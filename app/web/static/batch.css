@@ -426,6 +426,10 @@
 .history-run-prompt{margin:6px 0 0;padding:8px 10px;max-height:220px;overflow:auto;font-size:11.5px;
   line-height:1.6;white-space:pre-wrap;word-break:break-word;background:#fff;border:1px solid var(--line);border-radius:6px}
 .history-run .quiet{margin-top:6px}
+/* 轮次行右侧的「下载本批」：与下面的「看该批提示词」区分开，靠右对齐、不跟着换行居中。
+   只打包这一轮的成功成片，条数为 0 时按钮置灰（没有内容可下）。 */
+.history-run-head .history-run-dl{margin:0 0 0 auto;flex:none}
+.history-run-head .history-run-dl:disabled{opacity:.5;cursor:not-allowed}
 
 /* ---------- 宽屏工作区：加宽 + 压缩页头，保证候选一屏可见 ----------
    2026-11 改版去掉了页面顶部的营销横幅，页头只剩标题，这一页因此多出约 130px 给候选区。 */

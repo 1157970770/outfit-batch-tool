@@ -151,6 +151,17 @@ def _as_int(value, default: int | None = None) -> int | None:
         return default
 
 
+def _as_flag(value) -> bool:
+    """JSON true / "true" / "1" / "on" 都算开；缺省或无法识别一律 False。
+
+    布尔开关（现在只有「生成声音」）用宽松解析：前端偶尔会把 checkbox 序列化成字符串，
+    不能因为 "false" 这种非空字符串被 bool() 当成 True。
+    """
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def _norm_no(value) -> str:
     """批次号唯一性比较忽略大小写与首尾空白。"""
     return str(value or "").strip().lower()
@@ -675,7 +686,7 @@ class BatchManager:
             data = {key: batch.get(key) for key in (
                 "id", "batch_no", "title", "owner", "state", "image_upload_id", "image_name",
                 "category",
-                "prompt_id", "prompt", "resolution", "duration", "duration_mode",
+                "prompt_id", "prompt", "resolution", "duration", "duration_mode", "audio",
                 "tag_filters", "tag_excludes",
                 "style_no", "tags",
                 "total_items", "done", "failed", "pending", "producing", "active_job_id",
@@ -690,6 +701,7 @@ class BatchManager:
                     for entry in selection if isinstance(entry, dict) and entry.get("template_id")
                 ]
             # image_url 语义固定为「主图（定妆图）」，老前端/历史对比层靠它，不能改。
+            data["audio"] = bool(batch.get("audio"))
             data["image_url"] = (f"/api/uploads/{data['image_upload_id']}"
                                  if data.get("image_upload_id") else "")
             slots = self._image_slots(batch)
@@ -785,6 +797,8 @@ class BatchManager:
             raise BatchError("输出时长只能是固定秒数或自适应。")
         if duration_mode == DURATION_MODE_ADAPTIVE:
             duration = DEFAULT_DURATION
+        # 生成声音（配音）：批次级冻结（建好不可改），默认关；生产时原样写进 job。
+        audio = _as_flag(data.get("audio"))
         # 多图：upload_ids 有序（槽位 1 = 定妆图）；缺省时回退老的单个 upload_id。
         # 草稿态允许 0 张（后补），所以 allow_empty=True。
         slots = self._parse_uploads(user, data, allow_empty=True)
@@ -832,6 +846,8 @@ class BatchManager:
                 "image_name": (slots[0]["name"] if slots else ""),
                 "prompt_id": prompt_id, "prompt": prompt,
                 "resolution": resolution, "duration": duration, "duration_mode": duration_mode,
+                # 生成声音：批次级开关，默认 False；生产时透传给 job → 引擎 parameters.audio。
+                "audio": audio,
                 "tag_filters": {}, "tag_excludes": {},
                 "items": [], "runs": [],
                 # 草稿期的「生产清单」：筛选时只改候选展示，不改这里；锁定后清空。
@@ -1223,6 +1239,8 @@ class BatchManager:
             duration = DEFAULT_DURATION
         # 「自适应」：整批条目的 duration 由引擎按模板逐条解析（≥7→7、4–7→-1、<4→4）。
         duration_mode = self.duration_mode_of(batch)
+        # 生成声音：批次级开关（老批次没有该字段 → False，保持「换装不出声」的老行为）。
+        audio = _as_flag(batch.get("audio"))
         # 先落「本次生产已开始」的标记，再建 job。jobs.create 之后任何一步失败（写盘、
         # 记账、标记条目）都不会让批次看起来还能再点一次生产——否则同一批条目会再建
         # 一个 job，云端会真的再出一遍片、再收一次钱。
@@ -1250,6 +1268,8 @@ class BatchManager:
                 category=str(batch.get("category") or ""),
                 # 策略随 job 落盘：之后的重试/复查/重启接回都按它逐条解析时长。
                 duration_mode=duration_mode,
+                # 声音随 job 落盘：重试/重启接回时保持同一口径。
+                audio=audio,
                 images=slots,
             )
         except ValueError as exc:
@@ -1537,8 +1557,8 @@ class BatchManager:
             return linked
         return [jobs[jid] for jid in ordered if jid in jobs]
 
-    def batch_videos(self, batch_id: str, user: dict) -> dict:
-        """按批次收集全部已出片视频：{"id","batch_no","files":[(zip 名, 本地路径)]}。
+    def batch_videos(self, batch_id: str, user: dict, run_no: int = 0) -> dict:
+        """按批次收集全部已出片视频：{"id","batch_no","run_no","files":[(zip 名, 本地路径)]}。
 
         资格：批次存在且属于本人（管理员不限）。小批量试跑不建批次，永远没有 batch_ref；
         批次自己的零头/重试即使被判成 lane=small，也照常收进整批包。
@@ -1548,10 +1568,25 @@ class BatchManager:
         **CP 前缀只给「已有原片」的重跑版**：同一条模板在更早的轮次里已经出过片，
         这一版才叫重跑的第二版，名字加 "CP-"（重跑多次依次 -2、-3）；重跑轮里
         第一次补生产的条目本来就没有原片，照常用原名，不制造无意义的 CP。
+
+        run_no > 0 时只收这一轮（历史页轮次条上的「下载本批」）：序号口径与轮次条
+        完全一致（`run_views` 的 no），命名规则也不变 —— 重跑版照样带 CP 前缀，
+        因为它在更早的轮次里确实已有原片。单轮下载不承诺包含别的轮次成功记录。
         """
         with self.mutex:
             batch = self._authorized(batch_id, user)
             self._reconcile(batch)
+            run_no = _as_int(run_no, 0) or 0
+            # 目标轮必须先校验再收集：轮次号是用户可传的参数，越界要 404 而不是给个空包。
+            target_job = ""
+            if run_no:
+                view = next((item for item in self.run_views(batch)
+                             if item.get("no") == run_no), None)
+                if view is None:
+                    raise BatchError("这一批生产记录不存在。", 404)
+                target_job = str(view.get("job_id") or "")
+                if not target_job:
+                    raise BatchError("这一轮的记录已随任务删除，没有可下载的视频。", 404)
             rerun_jobs = {str(run.get("job_id") or "")
                           for run in (batch.get("runs") or [])
                           if str(run.get("kind") or "") == "rerun"}
@@ -1585,9 +1620,14 @@ class BatchManager:
                         seq += 1
                     used.add(name.casefold())
                     produced.add(tid)
+                    # 单轮下载：名字仍按整批口径推一遍（produced/used 继续累积），
+                    # 这样同一轮单独下和在整包里下的文件名一模一样，不会出现两套命名。
+                    if target_job and jid != target_job:
+                        continue
                     files.append((name, video))
             return {"id": str(batch.get("id") or ""),
                     "batch_no": str(batch.get("batch_no") or ""),
+                    "run_no": run_no,
                     "files": files}
 
     def rerun_duplicates(self, job_id: str) -> set[str]:

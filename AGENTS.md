@@ -231,6 +231,7 @@ JSON 仍是唯一真源，镜像可删可重建，见 [docs/production-data.md](
 | `web-data/ps/<upload_id>_s<强度>.png` + `.json` | PS 助手去紫结果（PNG + 统计侧车）；路径由原图 id 与强度派生，无登记表，可随时整目录删 | ❌ |
 | `web-data/imagegen/tasks/<id>.json` + `files/<id>/` | 生图任务记录、成品 `<n>.png` + `<n>.meta.json` 侧车、参考图副本 `ref<n>.<ext>`（创建任务时拷贝，uploads 删了也能复现） | ❌ |
 | `web-data/videogen/{tasks,files,uploads}/` | 自由视频任务记录（`tasks/<id>.json`）、参考素材副本与成品 `shot-<n>.mp4`、参考视频/音频上传元数据；删任务会连 `files/<id>/` 一起删，`uploads/` 不回收 | ❌ |
+| `web-data/audio_refs.json` | **参考音源库清单**（管理页上传、跨账户共享）：id / 名称 / COS Key / 大小 / 上传人 / 时间；音频本体在 COS `audio-refs/<sha256前16>.mp3|wav`，同一文件重复上传复用同一对象；试跑页「参考音源」下拉读这里，任务只存 Key 快照、提交时现签 URL。实现见 `app/web/audio_refs.py` | ❌ |
 | `web-data/mirror/production.sqlite` | **生产数据镜像**（只读副本）：jobs/records/batches/uploads/usage_daily + 三个视图，给外部程序（报表、Excel/Power BI、AI agent）读；服务进程内守护线程每 5 秒跟随 JSON 增量同步，**可随时删除自动重建**。见 [docs/production-data.md](docs/production-data.md) | ❌ |
 | `app/web/static/` | 前端源码（每次请求读盘，改完刷新即可） | ✅ |
 
@@ -270,12 +271,13 @@ python tests/test_batch_zip.py   # 整批下载：多轮收集 / 非试跑资格
 python tests/test_batch_archive.py # 批次永久档案：落档 / 图片增删 / 提示词历史 / ZIP / 删除墓碑 / 补档
 python tests/test_imagegen.py    # 生图 tab：选项下发 / 参数校验 / 取图下载 / 权限 / 重启恢复
 python tests/test_videogen.py    # 自由视频 tab：选项 / 文生·图生·视频编辑 / 校验 / 权限 / 取消 / 删除
+python tests/test_audio_refs.py  # 参考音源库：管理页上传→COS / 去重 / 试听 / 小批量选择 / 权限 / 删除
 python tests/test_data_mirror.py # 生产数据镜像：行数/路径、与 usage_for() 口径对平、脱敏、增量、坏库重建
 python tests/test_style_board.py # 款号定妆图对照表：分组口径 / 只读边界 / 权限 / 图片直读 / 配置回退
 python tests/test_frontend_copy.py # 前端剪贴板：全站复制只走 copyText，且必须带 execCommand 兜底
 ```
 
-`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频、数据镜像与款号对照表端到端（37 套，含 `test_style_board`、`test_frontend_copy`、`test_path_relocate`、`test_manifest_recovery`、`test_submit_guard`），全部离线运行。
+`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频、参考音源库、数据镜像与款号对照表端到端（38 套，含 `test_audio_refs`、`test_style_board`、`test_frontend_copy`、`test_path_relocate`、`test_manifest_recovery`、`test_submit_guard`），全部离线运行。
 
 > `test_manifest_recovery` 锁的是 2026-11-16 那次事故的三条防线：云端 manifest 拉取失败**不许清空**内存索引、
 > `web-data/manifest-cache.json` 缓存兜底、索引为空时后台自动重试自愈。改 `WebApplication._pull_manifest` /

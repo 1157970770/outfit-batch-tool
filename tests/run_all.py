@@ -55,6 +55,7 @@ REQUIRED = [
     "test_web_ps",
     "test_imagegen",
     "test_videogen",
+    "test_audio_refs",
     "test_batches",
     "test_history_admin",
     "test_batch_zip",

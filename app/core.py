@@ -432,6 +432,12 @@ class BatchSpec:
     # 输出时长策略（fixed / adaptive）：见 resolve_output_duration。
     # 老调用/老 job 没有这个字段 → fixed，行为与改动前完全一致。
     duration_mode: str = DURATION_MODE_FIXED
+    # 生成音轨（配音）：官方参数 parameters.audio。换装默认不出声，
+    # 网页试跑/批次勾选「生成声音」后才置 True；开关同价。
+    audio: bool = False
+    # 参考音源（官方 input.media[type=reference_audio]）：已签名的公网 URL 列表，
+    # 由网页从音源库现签（COS 私有桶），引擎只负责原样塞进 audioUrls。
+    audio_urls: list[str] = field(default_factory=list)
     # 多图：全部图片按槽位顺序（含定妆图）。为空时回退 image_path（桌面/CLI 老调用）。
     # 必须放在末尾：image_path 等前排字段无默认值，中间插带默认值的字段会报 TypeError。
     image_paths: list[str] = field(default_factory=list)
@@ -732,6 +738,7 @@ class BatchRunner:
                "resolution": spec.resolution, "file": str(out_file),
                # 这一条实际下发的 duration（-1 = 跟随源时长），排查时不用再猜策略。
                "requested_duration": request_duration,
+               "audio": bool(spec.audio),
                "billable_seconds": None, "estimated_cost": None, "cost": None,
                "seconds": None, "error": None}
 
@@ -770,7 +777,7 @@ class BatchRunner:
                                   or ([self._image_url] if self._image_url else [])),
                 "videoUrls": [tpl["url"]],
                 "resolution": spec.resolution,
-                "audio": False,
+                "audio": bool(spec.audio),
                 "promptExtend": False,
                 "watermark": False,
             }
@@ -778,6 +785,9 @@ class BatchRunner:
                 task["duration"] = request_duration
             if spec.aspect_ratio:
                 task["aspectRatio"] = spec.aspect_ratio
+            if spec.audio_urls:
+                # 参考音源：官方 audioUrls（每段 1–15 秒、≤15MB、MP3/WAV），可多段。
+                task["audioUrls"] = list(spec.audio_urls)
 
             body, errors, warnings = self._client.build_body(
                 task, video_durations=[template_seconds], default_mode=spec.mode,
