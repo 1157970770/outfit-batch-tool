@@ -21,7 +21,10 @@
       与用量页「含零账户」口径一致。
 
 写入（upsert，幂等，跑多少次结果一样）：
-    键 = 日期 + 账户；已存在的行比对后有变化才更新，缺的补建；
+    键 = 日期 + 账户 + 模型；已存在的行比对后有变化才更新，缺的补建；
+    本脚本的行统一写「模型」= wan3.0（MODEL_NAME，可在 feishu.json 里用
+    "model" 覆盖）。同表里人工维护的其它模型行（如 seedance，一人一天
+    多一行）按模型区分：不索引、不算重复、不删、不覆盖。
     建表自带的整行空白占位记录顺手清掉。
     同时维护「每日总消耗」汇总表（每天一行全账户合计：生产视频数量 /
     消费金额 / 任务数 / 生产账户数）和「每日视频统计」表（日期 /
@@ -78,7 +81,11 @@ DEFAULT_PRICE_PER_SECOND = {"480P": 0.3, "720P": 0.6, "1080P": 1.2}
 
 DEFAULT_FIELD_NAMES = {"account": "账户", "date": "日期",
                        "count": "生产视频数量", "cost": "消费金额",
-                       "person": "人员"}
+                       "person": "人员", "model": "模型"}
+# 本脚本只写自己这条模型口径的行（wan3.0）。同表里人工维护的 seedance 行按
+# 「日期+账户+模型」区分，脚本不索引、不当重复、不删。
+MODEL_NAME = "wan3.0"
+MODEL_OPTIONS = ("wan3.0", "seedance")
 # 账户 → 人员中文名：明细表「人员」列每天自动补；没列出的账户（如 ZHOUHAO）留空，
 # 也允许 server/feishu.json 里用 "persons": {"账户": "姓名"} 覆盖/追加。
 DEFAULT_PERSONS = {
@@ -476,6 +483,10 @@ def ensure_fields(fs: Feishu, names: dict) -> list[str]:
     if names["person"] not in by_name:
         fs.create_field(names["person"], 1)
         actions.append(f"新建字段「{names['person']}」(文本，按账户自动补姓名)")
+    if names["model"] not in by_name:
+        fs.create_field(names["model"], 3,
+                        {"options": [{"name": o} for o in MODEL_OPTIONS]})
+        actions.append(f"新建字段「{names['model']}」(单选，{'/'.join(MODEL_OPTIONS)})")
     return actions
 
 
@@ -522,22 +533,29 @@ def ms_to_iso(ms: int) -> str:
 
 
 def make_fields(names: dict, iso: str, owner: str, count: int, cost: float,
-                person: str = "") -> dict:
+                person: str = "", model: str = "") -> dict:
     fields = {names["account"]: owner,
               names["date"]: date_ms(iso),
               names["count"]: int(count),
               names["cost"]: round(float(cost), 2)}
+    if model:  # 本脚本的行统一打上 wan3.0，与人工维护的 seedance 行区分
+        fields[names["model"]] = model
     if person:  # 没映射到人的账户不写，避免把人工填的名字冲掉
         fields[names["person"]] = person
     return fields
 
 
 # ---------------------------------------------------------------------------
-# 同步：upsert（键 = 日期|账户），整行空的占位记录清掉
+# 同步：upsert（键 = 日期|账户|模型），整行空的占位记录清掉
 # ---------------------------------------------------------------------------
 
-def scan_existing(fs: Feishu, names: dict) -> tuple[dict, list[str], list[str]]:
-    """读全表：按键索引已有行；返回 (by_key, 整行空的占位记录, 同键重复的旧记录)。"""
+def scan_existing(fs: Feishu, names: dict,
+                  model: str = MODEL_NAME) -> tuple[dict, list[str], list[str]]:
+    """读全表：按键索引已有行；返回 (by_key, 整行空的占位记录, 同键重复的旧记录)。
+
+    键 = 日期|账户|模型。「模型」为空的老行按本脚本口径（model）认领；
+    其它模型的行（如人工维护的 seedance）整行不碰：不索引、不算重复、不删。
+    """
     by_key: dict[str, dict] = {}
     empty_ids: list[str] = []
     dup_ids: list[str] = []
@@ -553,18 +571,24 @@ def scan_existing(fs: Feishu, names: dict) -> tuple[dict, list[str], list[str]]:
             continue
         if not account or ts is None:
             continue                              # 无法识别键的行不动，留给人工处理
-        key = f"{ms_to_iso(ts)}|{account}"
+        raw_model = text_value(fields.get(names["model"]))
+        row_model = raw_model or model
+        if row_model != model:
+            continue                              # 别人维护的其它模型行，不碰
+        key = f"{ms_to_iso(ts)}|{account}|{row_model}"
         if key in by_key:
             dup_ids.append(record_id)             # 同键重复（极端情况下创建重试落了两次），自愈删旧的
             continue
         by_key[key] = {"record_id": record_id, "count": count, "cost": cost,
-                       "person": text_value(fields.get(names["person"]))}
+                       "person": text_value(fields.get(names["person"])),
+                       "model": row_model, "model_raw": raw_model}
     return by_key, empty_ids, dup_ids
 
 
-def sync_rows(fs: Feishu, names: dict, rows: dict, persons: dict[str, str] | None = None) -> dict:
+def sync_rows(fs: Feishu, names: dict, rows: dict, persons: dict[str, str] | None = None,
+              model: str = MODEL_NAME) -> dict:
     persons = persons or {}
-    by_key, empty_ids, dup_ids = scan_existing(fs, names)
+    by_key, empty_ids, dup_ids = scan_existing(fs, names, model)
     creates: list[dict] = []
     updates: list[dict] = []
     skipped = 0
@@ -572,13 +596,14 @@ def sync_rows(fs: Feishu, names: dict, rows: dict, persons: dict[str, str] | Non
         for owner in sorted(rows[iso]):
             cell = rows[iso][owner]
             person = str(persons.get(owner) or "")
-            desired = make_fields(names, iso, owner, cell["count"], cell["cost"], person)
-            key = f"{iso}|{owner}"
+            desired = make_fields(names, iso, owner, cell["count"], cell["cost"], person, model)
+            key = f"{iso}|{owner}|{model}"
             current = by_key.get(key)
             if current is None:
                 creates.append(desired)
             elif (current["count"] == cell["count"]
                   and round(current["cost"] or 0.0, 2) == round(cell["cost"], 2)
+                  and current.get("model_raw") == model
                   and (not person or (current.get("person") or "") == person)):
                 skipped += 1
             else:
@@ -991,6 +1016,7 @@ def main(argv: list[str] | None = None) -> int:
         for key, value in cfg["fields"].items():
             if key in names and str(value or "").strip():
                 names[key] = str(value).strip()
+    model = str(cfg.get("model") or "").strip() or MODEL_NAME
     summary_name = str(cfg.get("summary_table_name") or "").strip() or SUMMARY_TABLE_NAME
     daily_name = str(cfg.get("daily_table_name") or "").strip() or DAILY_TABLE_NAME
     daily_fields = dict(DAILY_FIELD_NAMES)
@@ -1021,7 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
                 # 而当时记录接口是通的（18:13 照样写进去了）。
                 emit(args, f"[警告] 字段检查失败，跳过继续写数据：{exc}")
             if args.setup_fields:
-                _, empty_ids, dup_ids = scan_existing(fs, names)
+                _, empty_ids, dup_ids = scan_existing(fs, names, model)
                 deleted = fs.batch_delete(empty_ids + dup_ids) if (empty_ids or dup_ids) else 0
                 emit(args, f"[setup] 建字段完成，清理空占位/重复行 {deleted} 条")
                 if not args.no_summary:
@@ -1033,7 +1059,7 @@ def main(argv: list[str] | None = None) -> int:
                     if note:
                         emit(args, f"[统计] {note}（{table_id}）")
                 return 0
-            result = sync_rows(fs, names, rows, persons)
+            result = sync_rows(fs, names, rows, persons, model)
             emit(args, f"[同步] 新建 {result['created']} / 更新 {result['updated']} / "
                        f"无变化 {result['skipped']} / 清空行 {result['deleted']}")
             sums = summarize(rows)
