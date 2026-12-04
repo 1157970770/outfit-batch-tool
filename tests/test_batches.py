@@ -382,6 +382,10 @@ def main() -> int:
         assert payload["filtered_total"] == READY_COUNT + 1, payload["filtered_total"]
         assert payload["ready_count"] == READY_COUNT, payload["ready_count"]
         assert not next(item for item in payload["items"] if item["id"] == "051")["ready"]
+        # 默认候选顺序 = 新上传的排最前：先上传时间倒序，同时间按编号倒序（limit 截断前就排好）
+        assert all("uploaded_at" in item for item in payload["items"]), payload["items"][:2]
+        order_keys = [(-float(item["uploaded_at"]), -float(item["id"])) for item in payload["items"]]
+        assert order_keys == sorted(order_keys), order_keys[:10]
         estimate = payload["cost_estimate"]
         # P1-5：普通用户的估算不带单价与金额；档位 count 保留（前端生产按钮靠它）
         assert "unit_price" not in estimate and "amount" not in estimate and "price_source" not in estimate, estimate

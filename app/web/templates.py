@@ -462,7 +462,9 @@ class TemplateCatalog:
                  "size_mb": t.get("size_mb"), "tags": list(t.get("tags", [])),
                  "tag_categories": dict(t.get("tag_categories", {})),
                  "ready": bool(t.get("url") or t.get("key")),
-                 "upload_state": str(t.get("upload_state") or "")} for t in self.items]
+                 "upload_state": str(t.get("upload_state") or ""),
+                 # 上传时间（epoch 秒，0 = 历史导入没记录）：挑选网格默认按它倒序，新上传的排最前
+                 "uploaded_at": float(t.get("uploaded_at") or 0)} for t in self.items]
 
     def _normalize_tag_selection(self, raw: dict | None, *, what: str) -> dict[str, set[str]]:
         """把 {分类: [标签]} 校验成 {分类: set(标签)}，空分类忽略。

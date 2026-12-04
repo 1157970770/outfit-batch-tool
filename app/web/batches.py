@@ -128,6 +128,14 @@ def _day_key(ts) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(value)) if value > 0 else "unknown"
 
 
+def _id_num(value) -> float:
+    """模板编号转数字用于排序兜底（'051' → 51，'0012.mp4' 之类非纯数字给 -1 沉底）。"""
+    try:
+        return float(str(value or "").strip())
+    except (TypeError, ValueError):
+        return -1.0
+
+
 class BatchError(Exception):
     """带 HTTP 状态码的业务错误；server 直接按 status 返回 {ok:false,error}。"""
 
@@ -1025,6 +1033,11 @@ class BatchManager:
         if sort == "rating":
             matched = sorted(matched,
                              key=lambda item: (-int(item.get("rating") or 0), str(item.get("id"))))
+        else:
+            # 默认顺序 = 新上传的排最前：先按上传时间倒序（0 = 历史导入，垫底），同时间再按编号倒序。
+            # 必须在 limit 截断之前排，否则 500 条上限会只留下最老的一批，新模板永远进不了候选。
+            matched = sorted(matched,
+                             key=lambda item: (-float(item.get("uploaded_at") or 0), -_id_num(item.get("id"))))
         rows = []
         for item in matched[:limit]:
             rows.append({
@@ -1033,6 +1046,7 @@ class BatchManager:
                 "tags": list(item.get("tags") or []),
                 "ready": bool(item.get("url") or item.get("key")),
                 "rating": int(item.get("rating") or 0),
+                "uploaded_at": float(item.get("uploaded_at") or 0),
             })
         ready_count = sum(1 for item in matched if item.get("url") or item.get("key"))
         return {

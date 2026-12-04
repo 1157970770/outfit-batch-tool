@@ -372,6 +372,33 @@
   /* 我来挑选：从筛选结果里点选，最多 3 个（与生成数量上限一致，1–3 条走快速通道）。
      未上传云端的场景置灰不可选；款号用过的挂【已用】徽标提醒但不拦。 */
   const PICK_MAX = 3;
+
+  /* 模板编号转数字用于兜底排序（'051' → 51；非纯数字给 -1 沉底），保证同批上传的按编号稳定排列。 */
+  function pickIdNum(value) {
+    const n = Number(String(value || '').trim());
+    return Number.isFinite(n) ? n : -1;
+  }
+
+  /* 新上传的排最前：上传时间倒序；没记录上传时间的（历史导入 = 0）垫底，同时间按编号倒序。
+     编号是随上传递增的，所以老数据即使没有时间戳，编号大的也基本更晚进库。 */
+  function sortPickNewest(list) {
+    return [...list].sort((a, b) => {
+      const ua = Number(a.uploaded_at || 0);
+      const ub = Number(b.uploaded_at || 0);
+      if (ua !== ub) return ub - ua;
+      return pickIdNum(b.id) - pickIdNum(a.id);
+    });
+  }
+
+  /* 只在 hover 时露出的上传日期，帮使用者确认「这条是不是新传的」；没记录就说没记录，别编。 */
+  function pickUploadText(template) {
+    const ts = Number(template.uploaded_at || 0);
+    if (!ts) return '上传日期未知';
+    const d = new Date(ts * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} 上传`;
+  }
+
   function renderPickGrid() {
     const root = $('template-pick');
     if (!root) return;
@@ -383,19 +410,21 @@
       root.append(empty);
       return;
     }
-    for (const template of state.filteredTemplates) {
+    for (const template of sortPickNewest(state.filteredTemplates)) {
       const id = String(template.id);
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'template-pick-item';
       item.dataset.id = id;
       item.textContent = `${template.name}（${id}）`;
+      const uploadText = pickUploadText(template);
       if (!template.ready) {
         item.classList.add('is-unready');
         item.disabled = true;
-        item.title = '尚未上传云端，不能生成';
+        item.title = `尚未上传云端，不能生成。${uploadText}`;
       } else {
-        if (state.styleUsed[id]) { item.classList.add('is-used'); item.title = `${template.name}（${id}）\n款号已用过该模板（仅提醒，可重复使用）`; }
+        if (state.styleUsed[id]) { item.classList.add('is-used'); item.title = `${template.name}（${id}）\n款号已用过该模板（仅提醒，可重复使用）\n${uploadText}`; }
+        else item.title = `${template.name}（${id}）\n${uploadText}`;
         item.setAttribute('aria-pressed', state.picked.has(id) ? 'true' : 'false');
         item.addEventListener('click', () => {
           if (state.picked.has(id)) state.picked.delete(id);

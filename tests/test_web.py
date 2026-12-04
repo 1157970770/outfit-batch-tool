@@ -108,6 +108,12 @@ def main() -> int:
         code, _, boot = call(alice, base, "/api/bootstrap")
         assert code == 200 and json.loads(boot)["service"]["templates_count"] == 1
         assert json.loads(boot)["service"]["small_lane_items"] == 3
+        # 挑选网格默认「新上传的排最前」：模板列表必须带上传时间（0 = 历史导入没记录）
+        code, _, tpl = call(alice, base, "/api/templates")
+        assert code == 200, tpl
+        tpl_items = json.loads(tpl)["items"]
+        assert tpl_items, tpl_items
+        assert all(isinstance(item.get("uploaded_at"), (int, float)) for item in tpl_items), tpl_items[:2]
         prompt_options = json.loads(boot)["prompts"]
         assert not any(p["title"] == "服装定妆" for p in prompt_options), prompt_options
         prompt_option = prompt_options[0]

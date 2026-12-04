@@ -1092,6 +1092,8 @@
         tags: Array.isArray(item.tags) ? item.tags.map(txt) : [],
         ready: item.ready !== false,
         rating: Math.min(5, Math.max(0, num(item.rating, 0))),
+        // 上传时间（epoch 秒，0 = 历史导入没记录）：服务端已按它倒序，这里只给 tooltip 用
+        uploaded_at: num(item.uploaded_at, 0),
       }));
       // filtered_total 是「筛选命中总数」（可能大于本次返回条数），total 只是这一批的条数。
       b.candTotal = num(data.filtered_total, num(data.total, b.candidates.length));
@@ -1317,6 +1319,16 @@
     window.scrollTo(0, Math.min(maxScroll, Math.max(0, Math.round(top))));
   }
 
+  /* 候选 tooltip 里的上传日期：服务端已按上传时间倒序排好，这里只是让使用者确认哪条是新传的。
+     老模板没有上传时间（历史导入），照实说「未知」，不拿编号编日期。 */
+  function candUploadText(item) {
+    const ts = num(item.uploaded_at, 0);
+    if (!ts) return '上传日期未知（历史导入的模板）';
+    const d = new Date(ts * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} 上传`;
+  }
+
   /* 密集候选行：一行「加入清单」钮 + 文件名，二行标签单行省略；整卡可点 = 加入 + 预览。
      未上传的候选不能加入清单（服务端锁定会拒），但仍然可以点开看，才知道为什么不能用。 */
   function candidateTile(item) {
@@ -1331,8 +1343,8 @@
       ? `加入清单并预览 ${item.name}`
       : `预览 ${item.name}（未上传云端，不能加入清单）`);
     tile.title = item.ready
-      ? `${item.name}（${item.id}）\n点击加入生产清单并在右侧预览；点 + 加入，点 ✓ 移出`
-      : `${item.name}（${item.id}）\n还没有上传到云端，只能预览、不能加入清单`;
+      ? `${item.name}（${item.id}）\n${candUploadText(item)}\n点击加入生产清单并在右侧预览；点 + 加入，点 ✓ 移出`
+      : `${item.name}（${item.id}）\n${candUploadText(item)}\n还没有上传到云端，只能预览、不能加入清单`;
 
     const add = el('button', 'batch-cand-add', selected ? '✓' : '+');
     add.type = 'button';
