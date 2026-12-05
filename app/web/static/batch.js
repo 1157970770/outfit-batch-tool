@@ -395,10 +395,10 @@
     }
   }
 
-  function openJobDetail(jobId) {
+  function openJobDetail(jobId, templateId) {
     if (!jobId) return;
     App.switchView('history-view');
-    App.openJob(jobId);
+    App.openJob(jobId, templateId ? { templateId: txt(templateId) } : null);
   }
 
   /* ---------- 步骤条与面板显隐 ---------- */
@@ -2486,7 +2486,7 @@
     if (jobId) {
       const btn = el('button', 'quiet btn-sm', '任务详情');
       btn.type = 'button';
-      btn.addEventListener('click', () => openJobDetail(jobId));
+      btn.addEventListener('click', () => openJobDetail(jobId, tid));
       actions.append(btn);
     }
     if (!actions.childNodes.length) actions.append(el('span', 'muted', '暂无可操作项'));
@@ -3316,7 +3316,7 @@
     if (txt(item.job_id)) {
       const btn = el('button', 'quiet', '任务详情');
       btn.type = 'button';
-      btn.addEventListener('click', () => App.openJob(txt(item.job_id)));
+      btn.addEventListener('click', () => App.openJob(txt(item.job_id), { templateId: txt(item.template_id), recordId: txt(item.record_id) }));
       actions.append(btn);
     }
     row.append(nameCell, statusCell, infoCell, actions);

@@ -819,6 +819,22 @@ textarea {
   font-size: 12.5px;
 }
 .record:first-child { border-top: 0; }
+/* 历史页里点某条的「任务详情」时高亮这一行：同一批 20 条共用一个 job，
+   光看任务标题分不出点的是哪条，靠这块底纹把视线钉在对应记录上。 */
+.record.is-focused {
+  margin: 0 -10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--blue) 8%, white);
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+.detail-focus {
+  margin: 6px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--blue);
+  overflow-wrap: anywhere;
+}
 .record b { font-weight: 600; overflow-wrap: anywhere; }
 .record small { display: block; color: var(--muted); font-size: 11.5px; }
 .record .record-id { margin-top: 2px; font: 11px/1.5 var(--font-mono); overflow-wrap: anywhere; }

@@ -1,6 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const state = { user: null, service: {}, prompts: [], templates: [], filteredTemplates: [], tagCategories: [], tagValues: {}, tagFilters: {}, upload: null, jobs: [], selectedJob: null, detailStatus: null, timer: null, detailTimer: null, picked: new Set(), showAll: false, submitting: false, rerunDupWarnOnce: false, ownerFilter: '', adminUsers: [], usageOwner: '', usageRows: [], usageTotal: 0, styleUsed: {}, styleUsedTop: '', styleUsedTimer: 0, audioRefs: [] };
+  const state = { user: null, service: {}, prompts: [], templates: [], filteredTemplates: [], tagCategories: [], tagValues: {}, tagFilters: {}, upload: null, jobs: [], selectedJob: null, detailStatus: null, timer: null, detailTimer: null, picked: new Set(), showAll: false, submitting: false, rerunDupWarnOnce: false, ownerFilter: '', adminUsers: [], usageOwner: '', usageRows: [], usageTotal: 0, styleUsed: {}, styleUsedTop: '', styleUsedTimer: 0, audioRefs: [], detailFocus: null };
   const statusText = { queued: '等待中', running: '正在生成', succeeded: '已完成', partial: '部分失败', failed: '未完成', canceled: '已取消', interrupted: '已中断', invalid: '无效', expired: '过期', unknown: '结果未知', timeout: '等待超时', success: '成功' };
   const esc = (s) => String(s ?? '');
   // 6 栏位款号标签：读取容器内 [data-tag-slot]，返回 {top:...} 形式（空值丢弃）。
@@ -724,8 +724,12 @@
       card.append(left, actions); root.append(card);
     });
   }
-  async function openJob(id) {
+  // focus（可选）：{ templateId, recordId }。历史页「任务详情」按单条记录打开时传进来，
+  // 同一个任务里点了不同记录也能滚到并高亮那一条 —— 否则一批 20 条共用一个 job，
+  // 点哪条都是同一屏，看起来像「详情卡住不切换」。
+  async function openJob(id, focus) {
     state.selectedJob = id;
+    state.detailFocus = focus && (focus.templateId || focus.recordId) ? focus : null;
     stopDetailPoll();
     try { const data = await api(`/api/jobs/${id}`); renderDetail(data.job); scheduleDetailPoll(id, data.job && data.job.status, isRechecking(data.job)); } catch (err) { toast(err.message); }
   }
@@ -758,6 +762,10 @@
   function renderDetail(job) {
     state.detailStatus = job.status;
     state.detailSig = detailSig(job);
+    // 定位目标要在这里就取好：下面「已定位」提示要先用，记录行循环才用它高亮。
+    const focus = state.detailFocus || null;
+    const focusTid = focus ? String(focus.templateId || '') : '';
+    const focusRid = focus ? String(focus.recordId || '') : '';
     const root = $('job-detail'); const wasHidden = root.classList.contains('hidden'); root.classList.remove('hidden'); root.replaceChildren();
     // 窄屏没有右侧栏：详情会落到列表下面，打开时主动滚过去；宽屏右侧直接可见，不打扰。
     if (wasHidden && window.matchMedia('(max-width:1179px)').matches) root.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -767,6 +775,13 @@
     close.addEventListener('click', () => { root.classList.add('hidden'); state.selectedJob = null; state.detailStatus = null; });
     side.append(badge, close); head.append(left, side); root.append(head);
     const meta = document.createElement('p'); meta.className = 'job-meta'; meta.textContent = `${job.done || 0} / ${job.total || 0} 条完成 · ${job.resolution} · ${job.duration === -1 ? '跟随场景时长' : `${job.duration} 秒`}${job.lane === 'small' ? ' · 快速通道' : ''}`; root.append(meta);
+    // 点的是这一条：面板顶部就写清定位到哪一条，避免「标题还是同一个任务」造成的误会。
+    if (focusTid || focusRid) {
+      const hint = document.createElement('p');
+      hint.className = 'detail-focus';
+      hint.textContent = `已定位：场景 ${focusTid || '—'}${focusRid ? ` · 视频 ID ${focusRid}` : ''}`;
+      root.append(hint);
+    }
     // 这条任务提交时用的提示词（快照）：批次锁定后改提示词只影响之后的轮次，
     // 所以这里显示的是「当时那份」，不是批次当前的那份。默认折叠，长正文不占屏。
     const runInfo = job.batch_run && job.batch_run.no ? ` · 第 ${job.batch_run.no}/${job.batch_run.total} 批` : '';
@@ -865,7 +880,15 @@
     const failedCount = (job.records || []).filter(r => ['failed','invalid','expired','canceled','unknown','timeout','skipped'].includes(r.status)).length;
     if (failedCount && ['partial','failed','canceled'].includes(job.status)) { const retry = document.createElement('button'); retry.className = 'quiet'; retry.textContent = `只重试失败的 ${failedCount} 条`; retry.title = dlCount ? `其中 ${dlCount} 条是「云端已出片、只是下载失败」：重试会二次计费，请先「复查补下载」` : timeoutCount ? '其中含等待超时的条目：建议先「复查补下载」，直接重试会二次计费' : ''; retry.addEventListener('click', async () => { const warn = timeoutCount ? `\n\n注意：其中 ${timeoutCount} 条是等待超时/下载失败——云端可能已出片并计费，直接重试会二次提交。\n建议先点「复查补下载」。` : ''; const skip = dlCount ? `\n其中 ${dlCount} 条「云端已出片、只是下载失败」会被跳过。` : ''; if (!confirm(`只重试失败的 ${failedCount} 条？${warn}${skip}`)) return; try { const data = await api(`/api/jobs/${job.id}/retry`, { method: 'POST', body: '{}' }); const skipped = Number(data.skipped_download_failed) || 0; toast(skipped ? `已重新排队；${skipped} 条「云端已出片、只是下载失败」已跳过（请点「复查补下载」）。` : '失败项已重新排队。'); await refreshJobs(data.job.id); } catch (err) { toast(err.message); } }); root.append(retry); }
     const list = document.createElement('div'); list.className = 'record-list';
-    (job.records || []).forEach(rec => { const row = document.createElement('div'); row.className = 'record'; const id = document.createElement('b'); id.textContent = `场景 ${rec.id}`; const info = document.createElement('div'); const stateLine = document.createElement('span'); stateLine.textContent = statusText[rec.status] || rec.status; info.append(stateLine); if (rec.template_name) { const nm = document.createElement('small'); nm.className = 'record-name'; nm.textContent = rec.template_name; info.append(nm); } if (rec.record_id) { const uid = document.createElement('small'); uid.className = 'record-id'; uid.textContent = `视频 ID ${rec.record_id}`; uid.title = '这条视频的唯一 ID，跨任务、跨批次不会重复'; info.append(uid); } const verifyWarn = rec.verify && typeof rec.verify === 'object' ? String(rec.verify.warn || '') : ''; const small = document.createElement('small'); small.textContent = [rec.error || rec.archive_warning, verifyWarn, rec.seconds ? `用时 ${rec.seconds} 秒` : ''].filter(Boolean).join(' · '); info.append(small); row.append(id, info); if (rec.download_url) { const a = document.createElement('a'); a.className = 'link-btn'; a.href = rec.download_url; a.textContent = '下载'; row.append(a); } else row.append(document.createElement('span')); list.append(row); });
+    // 单条记录定位（历史页「任务详情」）：同一批里各条共用一个 job，靠 template/record id 认出点的是哪条。
+    let focusedRow = null;
+    (job.records || []).forEach(rec => { const row = document.createElement('div'); row.className = 'record';
+      row.dataset.tid = String(rec.id == null ? '' : rec.id);
+      row.dataset.rid = String(rec.record_id || '');
+      if ((focusTid && row.dataset.tid === focusTid) || (focusRid && row.dataset.rid === focusRid)) {
+        row.classList.add('is-focused');
+        if (!focusedRow) focusedRow = row;
+      } const id = document.createElement('b'); id.textContent = `场景 ${rec.id}`; const info = document.createElement('div'); const stateLine = document.createElement('span'); stateLine.textContent = statusText[rec.status] || rec.status; info.append(stateLine); if (rec.template_name) { const nm = document.createElement('small'); nm.className = 'record-name'; nm.textContent = rec.template_name; info.append(nm); } if (rec.record_id) { const uid = document.createElement('small'); uid.className = 'record-id'; uid.textContent = `视频 ID ${rec.record_id}`; uid.title = '这条视频的唯一 ID，跨任务、跨批次不会重复'; info.append(uid); } const verifyWarn = rec.verify && typeof rec.verify === 'object' ? String(rec.verify.warn || '') : ''; const small = document.createElement('small'); small.textContent = [rec.error || rec.archive_warning, verifyWarn, rec.seconds ? `用时 ${rec.seconds} 秒` : ''].filter(Boolean).join(' · '); info.append(small); row.append(id, info); if (rec.download_url) { const a = document.createElement('a'); a.className = 'link-btn'; a.href = rec.download_url; a.textContent = '下载'; row.append(a); } else row.append(document.createElement('span')); list.append(row); });
     // 排队中的任务 records 还是空的：按提交时的模板清单补「等待中」行。否则详情面板里
     // 这个任务一条都没有、只剩一句「任务日志将在这里显示」，看着像任务丢了。
     if (!(job.records || []).length && job.status === 'queued') {
@@ -886,6 +909,8 @@
       });
     }
     root.append(list);
+    // 滚到这条记录：换一条记录再点「任务详情」时，视线立刻落到对应的那一行。
+    if (focusedRow) { try { focusedRow.scrollIntoView({ block: 'center' }); } catch (_) { /* 不支持参数对象就保持原位 */ } }
     const logs = document.createElement('div'); logs.className = 'log-box'; logs.textContent = (job.log_tail || []).slice(-60).join('\n') || '任务日志将在这里显示。'; root.append(logs);
   }
 
