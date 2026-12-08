@@ -214,7 +214,15 @@
     const spec = modelSpec() || {};
     const lim = limits();
     const hint = $('vg-model-hint');
-    if (hint) hint.textContent = spec.hint ? ('[v3] ' + spec.hint) : '';
+    if (hint) {
+      // 文案兼容（2026-12-08）：后台进程若还停在旧版内存里，hint 还带着
+      // “参考图官方上限 10 张（本页可上传 50 张…）”，容易让人以为只能传 10 张。
+      // 这里把它换成“可传 50 张”，重启后服务端文案一致、替换自动失效。
+      const text = String(spec.hint || '').replace(
+        '参考图官方上限 10 张（本页可上传 50 张，超出由 API 拒绝）',
+        '参考图可传 50 张（官方通常 ≤10 张，超出可能失败）');
+      hint.textContent = text ? ('[v3] ' + text) : '';
+    }
 
     if ($('vg-image-limit')) {
       const cap = Number(lim.max_images) || 50;
