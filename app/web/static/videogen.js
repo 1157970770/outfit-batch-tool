@@ -219,9 +219,11 @@
     if ($('vg-image-limit')) {
       const cap = Number(lim.max_images) || 50;
       const official = Number(lim.max_images_official) || cap;
-      $('vg-image-limit').textContent = official < cap
-        ? `最多 ${cap} 张（${spec.label} 官方 ${official} 张）`
-        : `最多 ${cap} 张`;
+      // 标签只写本页上限，官方更小的额度放 title，避免被误读成“只能传 10 张”
+      $('vg-image-limit').textContent = `最多 ${cap} 张`;
+      $('vg-image-limit').title = official < cap
+        ? `${spec.label} 官方上限 ${official} 张，超出会由 API 拒绝`
+        : `${spec.label} 上限 ${cap} 张`;
     }
     if ($('vg-video-limit')) {
       const total = Number(lim.video_max_seconds) || 0;
