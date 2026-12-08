@@ -7,6 +7,6 @@ template_tags，也不参与 job 排队；提交的是用户自己写的提示�
 """
 
 from .manager import VideoGenManager
-from .models import VideoGenError
+from .models import UPLOAD_IMAGE_CAP, VideoGenError
 
-__all__ = ["VideoGenManager", "VideoGenError"]
+__all__ = ["VideoGenManager", "VideoGenError", "UPLOAD_IMAGE_CAP"]

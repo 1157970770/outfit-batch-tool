@@ -42,10 +42,10 @@ def png_bytes(width: int = 320, height: int = 240) -> bytes:
     return buf.getvalue()
 
 
-def upload_png(opener, base, name="look.png") -> str:
+def upload_png(opener, base, name="look.png", width: int = 320, height: int = 240) -> str:
     code, _, payload = call(opener, base, "/api/uploads", "POST", {
         "filename": name,
-        "data": "data:image/png;base64," + base64.b64encode(png_bytes()).decode("ascii"),
+        "data": "data:image/png;base64," + base64.b64encode(png_bytes(width, height)).decode("ascii"),
     })
     assert code == 201, (code, payload)
     return body(payload)["upload_id"]
@@ -380,6 +380,36 @@ def main() -> int:
         _, errors, _ = validate_task({"prompt": "x", "imageUrls": many}, model="wan3.0-video")
         assert errors and "10" in errors[0], errors
         print("  ✓ 参考图上限：本地 50 张，wan3.0 官方 10 张由 API 判定")
+
+        # 6.2 HTTP 层也要按 50 放行：用户 2026-12-08 反馈「HappyWan 明明能传 50 张，
+        #     页面上第 11 张就被拒」——原因是建任务走了批量链路的 _resolve_image_slots（10 张）。
+        ref_ids = [upload_png(alice, base, name=f"ref{i}.png", width=300 + i)
+                   for i in range(12)]
+        assert len(set(ref_ids)) == 12, ref_ids
+        code, _, raw = call(alice, base, "/api/videogen/tasks", "POST", {
+            "prompt": "按图1到图12 依次切换产品视角", "model": "happywan",
+            "mode": "reference", "resolution": "720P", "ratio": "16:9",
+            "duration": 5, "count": 1, "upload_ids": ref_ids,
+        })
+        assert code == 201, (code, raw)
+        many_task = body(raw)["task"]
+        assert len(many_task["refs"]["images"]) == 12, many_task["refs"]
+        many_task = wait_done(alice, base, many_task["id"])
+        assert many_task["status"] == "已完成", many_task
+        assert len(rec.bodies[-1]["imageUrls"]) == 12, rec.bodies[-1]
+        # 超过 50 张仍在本地挡掉，提示用「参考图」而不是批量的「定妆图 + 细节图」
+        code, _, raw = call(alice, base, "/api/videogen/tasks", "POST", {
+            "prompt": "x", "model": "happywan",
+            "upload_ids": [f"{index:032x}" for index in range(51)],
+        })
+        assert code == 400, (code, raw)
+        assert "参考图最多 50 张" in body(raw)["error"], raw
+        # 批量链路不跟着放开：12 张仍然按「一次最多 10 张」拒绝
+        code, _, raw = call(alice, base, "/api/jobs", "POST", {
+            "upload_ids": ref_ids, "count": 1,
+        })
+        assert code == 400 and "一次最多 10 张" in body(raw)["error"], (code, raw)
+        print("  ✓ 自由视频参考图 12 张可提交；>50 张本地拒绝；批量仍限 10 张")
 
         # 7. owner 隔离：bob 列表为空、详情/视频/删除全 404；admin 能看到
         code, _, raw = call(bob, base, "/api/videogen/tasks")

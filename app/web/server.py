@@ -29,7 +29,7 @@ from app import config as appconfig
 from app import depurple
 from app import traffic
 from app.imggen import ImageGenError, ImageGenManager
-from app.videogen import VideoGenError, VideoGenManager
+from app.videogen import UPLOAD_IMAGE_CAP, VideoGenError, VideoGenManager
 from app.media import MediaError, validate_image
 from app.mirror import start_mirror
 from app.prompts import (MAX_PROMPT_CHARS, MAX_PROMPT_TITLE, MAX_PROMPTS, Prompt,
@@ -1496,10 +1496,13 @@ def make_handler(app: WebApplication):
                 except Exception:  # noqa: BLE001
                     pass
 
-        def _resolve_image_slots(self, data, user, *, allow_empty=False):
-            """upload_ids（新，1–10）优先，回退老的单个 upload_id；顺序即槽位顺序。
+        def _resolve_image_slots(self, data, user, *, allow_empty=False,
+                                 max_slots: int = MAX_IMAGE_SLOTS):
+            """upload_ids（新，1–max_slots）优先，回退老的单个 upload_id；顺序即槽位顺序。
 
             返回 (slots, error_response)：slots 为 None 时第二项是可直接 return 的错误响应。
+            `max_slots` 默认是批量链路的 10 张（1 定妆 + 9 细节）；自由视频 tab 传
+            `UPLOAD_IMAGE_CAP`（50），官方各自的真实上限交给 API 判定（2026-12-08 用户要求）。
             """
             raw = data.get("upload_ids")
             if raw is None:
@@ -1513,9 +1516,12 @@ def make_handler(app: WebApplication):
                 if allow_empty:
                     return [], None
                 return None, self._error("请先上传服装图片。")
-            if len(ids) > MAX_IMAGE_SLOTS:
-                return None, self._error(
-                    f"一次最多 {MAX_IMAGE_SLOTS} 张图片（1 张定妆图 + 9 张细节图），当前 {len(ids)} 张。")
+            if len(ids) > max_slots:
+                if max_slots == MAX_IMAGE_SLOTS:
+                    return None, self._error(
+                        f"一次最多 {MAX_IMAGE_SLOTS} 张图片（1 张定妆图 + 9 张细节图），当前 {len(ids)} 张。")
+                # 自由视频没有「定妆图 / 细节图」之分，别把批量的说法套上去。
+                return None, self._error(f"参考图最多 {max_slots} 张，当前 {len(ids)} 张。")
             if len(set(ids)) != len(ids):
                 return None, self._error("同一张图片不能重复提交。")
             slots = []
@@ -1780,7 +1786,9 @@ def make_handler(app: WebApplication):
         def _videogen_create(self, data, user):
             # 参考图复用 /api/uploads 的 upload_id（顺序即「图1、图2…」）；
             # 参考视频/音频先走 /api/videogen/upload 拿 upload_id，这里只做引用。
-            slots, error = self._resolve_image_slots(data, user, allow_empty=True)
+            # 上限按 UPLOAD_IMAGE_CAP（50）放行：批量链路的 10 张限制不适用于本 tab。
+            slots, error = self._resolve_image_slots(data, user, allow_empty=True,
+                                                     max_slots=UPLOAD_IMAGE_CAP)
             if slots is None:
                 return error
             try:
