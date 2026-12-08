@@ -97,7 +97,8 @@ class FakeClient:
     def __init__(self, recorder: Recorder):
         self.rec = recorder
 
-    def build_body(self, task, defaults=None, *, default_mode=None, probe=None, video_durations=None):
+    def build_body(self, task, defaults=None, *, default_mode=None, probe=None, video_durations=None,
+                   image_cap=None):
         self.rec.builds.append({
             "task": json.loads(json.dumps(task)),
             "default_mode": default_mode,
@@ -194,6 +195,11 @@ def main() -> int:
         assert happy["supports"] == {"seed": False, "negative_prompt": False, "prompt_extend": False}, happy
         assert 45 in [item["value"] for item in happy["durations"]], happy["durations"]
         assert happy["limits"]["max_images"] == 50 and happy["limits"]["prompt_limit"] == 25000, happy
+        # 上传放开到 50（2026-12-08）：wan3.0 官方只有 10 张，但页面不再提前拦 10 张
+        wan = next(item for item in options["models"] if item["value"] == "wan3.0-video")
+        assert wan["limits"]["max_images"] == 50, wan
+        assert wan["limits"]["max_images_official"] == 10, wan
+        assert happy["limits"]["max_images_official"] == 50, happy
         # 首页默认值由后端下发（2026-11-24 起：视频编辑 / 9:16 / 720P / 生成配音开启）
         assert options["defaults"]["mode"] == "edit", options
         assert options["defaults"]["resolution"] == "720P", options
@@ -352,6 +358,28 @@ def main() -> int:
         status, rejected = upload_raw(alice, base, b"x", kind="image", name="a.png")
         assert status == 400 and rejected.get("error"), (status, rejected)
         print("  ✓ 400 参数 / 404 找不到 / 条数超上限 / 上传类型校验")
+
+        # 6.1 上传图片上限放开到 50：本地只挡 >50；wan3.0 官方 10 张交给 API
+        from app.videogen.models import VideoGenError
+        from app.videogen.models import validate_request as vg_validate
+        from app.wan_api import validate_task
+
+        try:
+            vg_validate({"prompt": "x", "model": "wan3.0-video"}, image_count=51,
+                        video_metas=[], audio_count=0)
+        except VideoGenError as exc:
+            assert "50" in str(exc), exc
+        else:
+            raise AssertionError("51 张参考图应被本地拒绝")
+        vg_validate({"prompt": "x", "model": "wan3.0-video"}, image_count=50,
+                    video_metas=[], audio_count=0)
+        many = [f"https://example.com/{i}.png" for i in range(12)]
+        _, errors, _ = validate_task({"prompt": "x", "imageUrls": many},
+                                     model="wan3.0-video", image_cap=50)
+        assert not errors, errors
+        _, errors, _ = validate_task({"prompt": "x", "imageUrls": many}, model="wan3.0-video")
+        assert errors and "10" in errors[0], errors
+        print("  ✓ 参考图上限：本地 50 张，wan3.0 官方 10 张由 API 判定")
 
         # 7. owner 隔离：bob 列表为空、详情/视频/删除全 404；admin 能看到
         code, _, raw = call(bob, base, "/api/videogen/tasks")

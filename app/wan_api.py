@@ -448,7 +448,8 @@ def validate_task(task: dict, defaults: dict | None = None, *,
                   default_mode: str = "reference",
                   probe: Callable[[str], float | None] | None = None,
                   video_durations: list[float | None] | None = None,
-                  model: str | None = None
+                  model: str | None = None,
+                  image_cap: int | None = None
                   ) -> tuple[dict, list[str], list[str]]:
     """把任务文件 + defaults 归一成内部体，并做官方硬约束校验。
 
@@ -458,6 +459,8 @@ def validate_task(task: dict, defaults: dict | None = None, *,
 
     `model` 只给自由视频 tab 用：传 happywan 时按它的 45 秒 / 70 素材口径
     校验；不传（批量换装链路）保持 wan3.0 的原有约束。
+    `image_cap` 也是自由视频专用：把参考图上限抬到用户实际能选的张数
+    （页面放开到 50），超没超官方上限交给 API 判定，本地不再提前拦 10 张。
     """
     defaults = defaults or {}
     errors: list[str] = []
@@ -467,7 +470,8 @@ def validate_task(task: dict, defaults: dict | None = None, *,
     if model is not None and model_key is None:
         errors.append(f"未知视频模型 {model!r}（只支持 {' / '.join(VIDEO_MODELS)}）")
     limits = model_limits(model_key)
-    max_images = limits["max_images"]
+    # 自由视频页把参考图选择放开到 50 张（image_cap），超出官方上限由 API 报错。
+    max_images = image_cap if image_cap is not None else limits["max_images"]
     max_videos = limits["max_videos"]
     max_audios = limits["max_audios"]
     max_prompt = limits["max_prompt"]
@@ -1138,7 +1142,8 @@ class WanClient:
     def build_body(self, task: dict, defaults: dict | None = None, *,
                    default_mode: str | None = None,
                    probe: Callable[[str], float | None] | None = None,
-                   video_durations: list[float | None] | None = None
+                   video_durations: list[float | None] | None = None,
+                   image_cap: int | None = None
                    ) -> tuple[dict, list[str], list[str]]:
         mode = default_mode if default_mode is not None else self.cfg.default_mode
         body, errors, warnings = validate_task(
@@ -1148,6 +1153,7 @@ class WanClient:
             probe=probe,
             video_durations=video_durations,
             model=self.cfg.model,
+            image_cap=image_cap,
         )
         return body, errors, warnings
 

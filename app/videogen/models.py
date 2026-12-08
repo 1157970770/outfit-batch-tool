@@ -18,6 +18,10 @@ from app.wan_api import (MAX_AUDIOS, MAX_IMAGES, MAX_INPUT_PLUS_OUTPUT,
 
 #: 一次最多生成几个分镜（每个分镜都是独立计费的云端任务）
 MAX_COUNT = 4
+#: 自由视频的参考图上传上限（不分模型）：取两个模型里最大的 50 张。
+#: wan3.0 官方只吃 10 张，超了由 API 报错；本 tab 不再在本地拦 10 张，
+#: 否则用户选 HappyWan 前想先堆素材会被挡住（2026-12-08 用户要求放开）。
+UPLOAD_IMAGE_CAP = 50
 #: 提示词上限（wan3.0 的默认值；happywan 用模型规格里的 25000）
 PROMPT_LIMIT = 20000
 #: 反向提示词上限（官方没有明确数值，按经验给；happywan 不支持反向提示词）
@@ -26,7 +30,8 @@ NEGATIVE_LIMIT = 2000
 #: 自由视频可选模型：同一个 DashScope 接口，请求体字段不同（见 wan_api.to_wire_body）
 MODEL_CHOICES = (
     ("wan3.0-video", "Wan 3.0",
-     "通用万相 3.0：单条最长 30 秒、参考图最多 10 张；支持种子 / 反向提示词 / 提示词扩写。"),
+     "通用万相 3.0：单条最长 30 秒、参考图官方上限 10 张（本页可上传 50 张，超出由 API 拒绝）；"
+     "支持种子 / 反向提示词 / 提示词扩写。"),
     ("happywan", "HappyWan",
      "阿里旗舰 HappyWan：单条最长 45 秒、参考图最多 50 张、视频/音频各 10 段；"
      "不支持种子 / 反向提示词，视频编辑固定智能时长 + 跟随参考视频比例。"),
@@ -103,7 +108,9 @@ def _model_payload(model_key: str) -> dict:
         "durations": _duration_items(model_key),
         "limits": {
             "max_count": MAX_COUNT,
-            "max_images": spec["max_images"],
+            # 上传/选择按 50 放行（两个模型都能选到这个数）；官方真实上限见 max_images_official。
+            "max_images": UPLOAD_IMAGE_CAP,
+            "max_images_official": spec["max_images"],
             "max_videos": spec["max_videos"],
             "max_audios": spec["max_audios"],
             "prompt_limit": spec["max_prompt"],
@@ -190,7 +197,8 @@ def validate_request(payload: dict, *, model: str | None = None,
     """把前端请求规整成任务字段；不合法直接抛 VideoGenError。
 
     `video_metas` 是已校验过的上传记录（含 duration），用来挡「输入+输出」总时长。
-    `model` 决定硬约束：wan3.0 是 30 秒 / 10 图；happywan 是 45 秒 / 50 图。
+    `model` 决定硬约束：wan3.0 是 30 秒、happywan 是 45 秒；
+    参考图数量本层统一按 UPLOAD_IMAGE_CAP（50）挡，官方真实上限交给 API。
     """
     if not isinstance(payload, dict):
         raise VideoGenError("请求格式不正确。")
@@ -262,8 +270,8 @@ def validate_request(payload: dict, *, model: str | None = None,
         if seed != -1 and not 0 <= seed <= MAX_SEED:
             raise VideoGenError(f"随机种子需在 -1（随机）或 0–{MAX_SEED} 之间。")
 
-    if image_count > spec["max_images"]:
-        raise VideoGenError(f"参考图最多 {spec['max_images']} 张。")
+    if image_count > UPLOAD_IMAGE_CAP:
+        raise VideoGenError(f"参考图最多 {UPLOAD_IMAGE_CAP} 张。")
     if len(video_metas) > spec["max_videos"]:
         raise VideoGenError(f"参考视频最多 {spec['max_videos']} 段。")
     if audio_count > spec["max_audios"]:

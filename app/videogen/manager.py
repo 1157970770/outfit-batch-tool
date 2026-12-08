@@ -32,7 +32,7 @@ from app.runtime import build_storages
 from app.wan_api import (TaskCanceled, TaskExpired, WaitStopped, WaitTimeout,
                          WanClient, WanConfig, WanError, estimate_cost,
                          global_small_inflight)
-from app.videogen.models import (VideoGenError, as_bool,
+from app.videogen.models import (UPLOAD_IMAGE_CAP, VideoGenError, as_bool,
                                  now_text, options, validate_request)
 
 STATUS_QUEUED = "排队中"
@@ -610,7 +610,8 @@ class VideoGenManager:
             task = self._task_payload(record)
             durations = [ref.get("duration") for ref in record["refs"]["videos"]]
             body, errors, warnings = client.build_body(
-                task, default_mode=record["mode"], video_durations=durations)
+                task, default_mode=record["mode"], video_durations=durations,
+                image_cap=UPLOAD_IMAGE_CAP)
             if errors:
                 self._fail_all(record, "参数不合法：" + "；".join(errors))
                 return

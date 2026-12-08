@@ -216,7 +216,13 @@
     const hint = $('vg-model-hint');
     if (hint) hint.textContent = spec.hint ? ('[v3] ' + spec.hint) : '';
 
-    if ($('vg-image-limit')) $('vg-image-limit').textContent = `最多 ${lim.max_images || 10} 张`;
+    if ($('vg-image-limit')) {
+      const cap = Number(lim.max_images) || 50;
+      const official = Number(lim.max_images_official) || cap;
+      $('vg-image-limit').textContent = official < cap
+        ? `最多 ${cap} 张（${spec.label} 官方 ${official} 张）`
+        : `最多 ${cap} 张`;
+    }
     if ($('vg-video-limit')) {
       const total = Number(lim.video_max_seconds) || 0;
       const seg = total ? `，合计 ≤${total} 秒` : '';
