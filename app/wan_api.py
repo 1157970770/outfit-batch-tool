@@ -60,6 +60,61 @@ MAX_INPUT_PLUS_OUTPUT = 30.0
 MAX_SEED = 2147483647
 MAX_PROMPT = 20000
 
+# ---------------------------------------------------------------------------
+# 视频模型规格
+# ---------------------------------------------------------------------------
+# 自由视频 tab 可以在两个阿里模型之间切换，走的是同一个 DashScope
+# video-synthesis 接口（同一个 Key / base_url），差异只有请求体字段与硬约束：
+#   wan3.0-video —— imageUrls/videoUrls/audioUrls 直传 + 支持 seed /
+#                   negative_prompt / prompt_extend；
+#   happywan     —— 统一走 input.media[{type,url}] + reference_task_type，
+#                   不支持 seed / negative_prompt / prompt_extend，单条最长 45 秒。
+# 批量换装链路不传 model，始终按 wan3.0 的老口径（下面的默认常量），零迁移。
+VIDEO_MODELS = ("wan3.0-video", "happywan")
+
+MODEL_LIMITS: dict[str, dict] = {
+    "wan3.0-video": {
+        "max_images": MAX_IMAGES, "max_videos": MAX_VIDEOS, "max_audios": MAX_AUDIOS,
+        "max_video_segment": MAX_VIDEO_SEGMENT, "max_video_total": MAX_VIDEO_TOTAL,
+        "max_input_plus_output": MAX_INPUT_PLUS_OUTPUT,
+        "min_duration": 2, "max_duration": 30, "max_prompt": MAX_PROMPT,
+        "supports_seed": True, "supports_negative_prompt": True,
+        "supports_prompt_extend": True,
+    },
+    "happywan": {
+        "max_images": 50, "max_videos": 10, "max_audios": 10,
+        "max_video_segment": 45.0, "max_video_total": 45.0,
+        # 官方对 happywan 没有「输入+输出」总时长上限，只限制输出 2–45 秒。
+        "max_input_plus_output": None,
+        "min_duration": 2, "max_duration": 45, "max_prompt": 25000,
+        "supports_seed": False, "supports_negative_prompt": False,
+        "supports_prompt_extend": False,
+    },
+}
+
+
+def resolve_video_model(model: str | None) -> str | None:
+    """把配置/请求里的模型名归一到 VIDEO_MODELS 中的键；未知返回 None。
+
+    带日期后缀的版本名（如 happywan-prime）也归到主模型，方便以后放开更多型号。
+    """
+    raw = str(model or "").strip().lower()
+    if not raw:
+        return None
+    for key in VIDEO_MODELS:
+        if raw == key:
+            return key
+    if raw.startswith("happywan"):
+        return "happywan"
+    if raw.startswith("wan3.0") or raw.startswith("wan-3.0"):
+        return "wan3.0-video"
+    return None
+
+
+def model_limits(model: str | None) -> dict:
+    """模型的硬约束；未知/None 一律沿用 wan3.0 的口径（批量链路零迁移）。"""
+    return MODEL_LIMITS.get(resolve_video_model(model) or "wan3.0-video")
+
 # 内部任务字段（用户/任务文件使用的名字）
 BODY_KEYS = (
     "prompt", "mode", "imageUrls", "videoUrls", "audioUrls", "fileUrl", "linkUrl",
@@ -392,17 +447,32 @@ def validate_task(task: dict, defaults: dict | None = None, *,
                   provider: str = PROVIDER_DASHSCOPE,
                   default_mode: str = "reference",
                   probe: Callable[[str], float | None] | None = None,
-                  video_durations: list[float | None] | None = None
+                  video_durations: list[float | None] | None = None,
+                  model: str | None = None
                   ) -> tuple[dict, list[str], list[str]]:
     """把任务文件 + defaults 归一成内部体，并做官方硬约束校验。
 
     返回 (body, errors, warnings)。errors 非空时不要提交。
     body 的键是内部名字（imageUrls/aspectRatio/promptExtend...），
     真正发给官方前用 to_wire_body() 转换。
+
+    `model` 只给自由视频 tab 用：传 happywan 时按它的 45 秒 / 70 素材口径
+    校验；不传（批量换装链路）保持 wan3.0 的原有约束。
     """
     defaults = defaults or {}
     errors: list[str] = []
     warnings: list[str] = []
+
+    model_key = resolve_video_model(model)
+    if model is not None and model_key is None:
+        errors.append(f"未知视频模型 {model!r}（只支持 {' / '.join(VIDEO_MODELS)}）")
+    limits = model_limits(model_key)
+    max_images = limits["max_images"]
+    max_videos = limits["max_videos"]
+    max_audios = limits["max_audios"]
+    max_prompt = limits["max_prompt"]
+    min_duration = limits["min_duration"]
+    max_duration = limits["max_duration"]
 
     unknown = set(task) - set(BODY_KEYS) - set(TASK_META_KEYS)
     if unknown:
@@ -432,8 +502,8 @@ def validate_task(task: dict, defaults: dict | None = None, *,
     if not isinstance(prompt, str) or not prompt.strip():
         errors.append("prompt 必填，且不能为空字符串")
         prompt = prompt if isinstance(prompt, str) else ""
-    elif len(prompt) > MAX_PROMPT:
-        errors.append(f"prompt 长度 {len(prompt)}，超过官方上限 {MAX_PROMPT} 字符")
+    elif len(prompt) > max_prompt:
+        errors.append(f"prompt 长度 {len(prompt)}，超过官方上限 {max_prompt} 字符")
     elif len(prompt) > 5000:
         warnings.append(f"prompt 长度 {len(prompt)}，建议精简到 5000 字以内")
     body["prompt"] = prompt.strip()
@@ -457,12 +527,12 @@ def validate_task(task: dict, defaults: dict | None = None, *,
     images = body.get("imageUrls") or []
     audios = body.get("audioUrls") or []
 
-    if len(images) > MAX_IMAGES:
-        errors.append(f"imageUrls 最多 {MAX_IMAGES} 张，当前 {len(images)} 张")
-    if len(videos) > MAX_VIDEOS:
-        errors.append(f"videoUrls 最多 {MAX_VIDEOS} 段，当前 {len(videos)} 段")
-    if len(audios) > MAX_AUDIOS:
-        errors.append(f"audioUrls 最多 {MAX_AUDIOS} 段，当前 {len(audios)} 段")
+    if len(images) > max_images:
+        errors.append(f"imageUrls 最多 {max_images} 张，当前 {len(images)} 张")
+    if len(videos) > max_videos:
+        errors.append(f"videoUrls 最多 {max_videos} 段，当前 {len(videos)} 段")
+    if len(audios) > max_audios:
+        errors.append(f"audioUrls 最多 {max_audios} 段，当前 {len(audios)} 段")
 
     # file / link
     file_url, link_url = body.get("fileUrl"), body.get("linkUrl")
@@ -506,10 +576,20 @@ def validate_task(task: dict, defaults: dict | None = None, *,
         except ValueError as exc:
             errors.append(str(exc))
             duration = default_duration
-    if duration != -1 and not 2 <= duration <= 30:
-        errors.append(f"duration 只能是 -1 或 2–30 的整数，收到 {duration}")
+    if duration != -1 and not min_duration <= duration <= max_duration:
+        errors.append(
+            f"duration 只能是 -1 或 {min_duration}–{max_duration} 的整数，收到 {duration}")
         duration = default_duration
     body["duration"] = duration
+
+    if model_key == "happywan":
+        # 官方明确：编辑任务 ratio 必须 adaptive、duration 必须 -1（智能时长）。
+        if mode == "edit" and body.get("duration") != -1:
+            warnings.append("HappyWan 视频编辑固定使用智能时长，duration 已按 -1 处理")
+            body["duration"] = -1
+        if mode == "edit" and body.get("aspectRatio") != "adaptive":
+            warnings.append("HappyWan 视频编辑固定跟随参考视频比例，aspectRatio 已按 adaptive 处理")
+            body["aspectRatio"] = "adaptive"
 
     # 布尔 / seed
     for field_name, default in (("audio", False), ("promptExtend", False), ("watermark", False)):
@@ -530,6 +610,10 @@ def validate_task(task: dict, defaults: dict | None = None, *,
         except ValueError as exc:
             errors.append(str(exc))
             body.pop("seed", None)
+
+    if model_key == "happywan" and body.get("seed") is not None:
+        warnings.append("HappyWan 不支持 seed，已忽略")
+        body.pop("seed", None)
 
     if (file_url or link_url) and body.get("promptExtend") is False:
         errors.append("传了 fileUrl/linkUrl 时 promptExtend 必须为 true（官方会开深度思考）")
@@ -552,24 +636,31 @@ def validate_task(task: dict, defaults: dict | None = None, *,
         durations = [None] * len(videos)
 
     known = [d for d in durations if d is not None]
+    max_segment = limits["max_video_segment"]
     for idx, secs in enumerate(durations):
         if secs is None:
             continue
-        if not 1.0 - 1e-6 <= secs <= MAX_VIDEO_SEGMENT + 1e-6:
-            errors.append(f"videoUrls[{idx}] 时长 {secs:.1f}s，单段必须在 1–15 秒内")
+        if not 1.0 - 1e-6 <= secs <= max_segment + 1e-6:
+            errors.append(
+                f"videoUrls[{idx}] 时长 {secs:.1f}s，单段必须在 1–{max_segment:g} 秒内")
 
     if videos and len(known) == len(videos):
         total = sum(known)
-        if total > MAX_VIDEO_TOTAL + 1e-6:
-            errors.append(f"参考视频总时长 {total:.1f}s，超过 15 秒上限")
-        if duration != -1 and total + duration > MAX_INPUT_PLUS_OUTPUT + 1e-6:
+        max_total = limits["max_video_total"]
+        if total > max_total + 1e-6:
+            errors.append(f"参考视频总时长 {total:.1f}s，超过 {max_total:g} 秒上限")
+        max_io = limits["max_input_plus_output"]
+        if max_io is not None and duration != -1 and total + duration > max_io + 1e-6:
             errors.append(
-                f"参考视频 {total:.1f}s + 输出 {duration}s = {total + duration:.0f}s，超过 30 秒上限"
+                f"参考视频 {total:.1f}s + 输出 {duration}s = {total + duration:.0f}s，"
+                f"超过 {max_io:g} 秒上限"
             )
     elif videos and duration != -1 and any(d is None for d in durations):
-        if duration > 15:
+        max_total = limits["max_video_total"]
+        if duration > max_total:
             warnings.append(
-                f"有参考视频但检测不到其时长，输出 {duration}s 时请自行确认「输入+输出 ≤30 秒」"
+                f"有参考视频但检测不到其时长，输出 {duration}s 时请自行确认"
+                f"「输入+输出 ≤{max_total:g} 秒」"
             )
 
     # 本地路径提醒（真正上传由 media 层做）
@@ -612,7 +703,15 @@ def _media_list(body: dict) -> list[dict]:
 
 def to_wire_body(body: dict, provider: str = PROVIDER_DASHSCOPE,
                  model: str = "wan3.0-video") -> dict:
-    """内部体 → 真正发给服务端的请求体。"""
+    """内部体 → 真正发给服务端的请求体。
+
+    两个模型共用同一个 DashScope 端点，但请求体口径不同：
+    - wan3.0-video：input.prompt/negative_prompt/media + parameters.seed/prompt_extend
+    - happywan：input 只有 prompt/media（没有反向提示词），parameters 用
+      reference_task_type 表达「参考生视频 / 视频编辑」，视频编辑固定
+      ratio=adaptive、duration=-1；不支持 seed / prompt_extend
+    """
+    model_key = resolve_video_model(model) or "wan3.0-video"
     if provider == PROVIDER_RUNNINGHUB:
         out: dict[str, Any] = {"prompt": body.get("prompt", "")}
         for key in ("imageUrls", "videoUrls", "audioUrls"):
@@ -631,6 +730,9 @@ def to_wire_body(body: dict, provider: str = PROVIDER_DASHSCOPE,
         if body.get("seed") is not None:
             out["seed"] = body["seed"]
         return out
+
+    if model_key == "happywan":
+        return _happywan_wire_body(body)
 
     input_obj: dict[str, Any] = {"prompt": body.get("prompt", "")}
     if body.get("negativePrompt"):
@@ -652,6 +754,51 @@ def to_wire_body(body: dict, provider: str = PROVIDER_DASHSCOPE,
 
     return {
         "model": model or "wan3.0-video",
+        "input": input_obj,
+        "parameters": parameters,
+    }
+
+
+def _happywan_wire_body(body: dict) -> dict:
+    """HappyWan 的请求体：没有 negative_prompt / seed / prompt_extend。
+
+    `reference_task_type` 决定官方按哪条链路理解素材：
+    - auto：文生视频或首尾帧；
+    - reference：参考图 / 参考视频生视频；
+    - edit：视频编辑（ratio 必须 adaptive，duration 必须 -1）。
+    """
+    input_obj: dict[str, Any] = {"prompt": body.get("prompt", "")}
+    media = _media_list(body)
+    if media:
+        input_obj["media"] = media
+
+    mode = str(body.get("mode") or "reference")
+    has_media = bool(body.get("videoUrls") or body.get("imageUrls")
+                     or body.get("audioUrls") or body.get("fileUrl") or body.get("linkUrl"))
+    if mode == "edit":
+        task_type = "edit"
+    elif has_media:
+        task_type = "reference"
+    else:
+        task_type = "auto"
+
+    ratio = str(body.get("aspectRatio") or "adaptive")
+    duration = int(body.get("duration", 5))
+    if task_type == "edit":
+        # 官方硬约束：编辑链路固定跟随参考视频比例与时长。
+        ratio = "adaptive"
+        duration = -1
+
+    parameters: dict[str, Any] = {
+        "resolution": body.get("resolution", "1080P"),
+        "ratio": ratio,
+        "duration": duration,
+        "audio": bool(body.get("audio", False)),
+        "watermark": bool(body.get("watermark", False)),
+        "reference_task_type": task_type,
+    }
+    return {
+        "model": "happywan",
         "input": input_obj,
         "parameters": parameters,
     }
@@ -1000,6 +1147,7 @@ class WanClient:
             default_mode=mode,
             probe=probe,
             video_durations=video_durations,
+            model=self.cfg.model,
         )
         return body, errors, warnings
 

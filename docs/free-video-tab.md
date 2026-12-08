@@ -1,6 +1,8 @@
-# 自由视频 tab · 通用 wan3.0 生产（v0.20.0）
+# 自由视频 tab · wan3.0 / HappyWan 双模型生产（v0.21.0）
 
-> 目标：不选模板、不填款号、不限定换装，直接拿 wan3.0 生产任意视频。
+> 目标：不选模板、不填款号、不限定换装，直接拿阿里视频模型生产任意视频。
+> 左栏顶部可选 **Wan 3.0**（`wan3.0-video`）或 **HappyWan**（`happywan`）——两者同一个
+> DashScope Key、同一个 `WanClient`，只是请求体字段与硬约束不同（见 §2.5）。
 > 与「小批量试跑 / 大批量生产」是**两条互不相干的链路**：那边是「定妆图 + 模板 → 换装」，
 > 这边是「提示词 + 任意参考素材 → 视频」，任务不落 `web-data/jobs`，不进 `BatchRunner`，
 > 也不参与模板/COS 归档。
@@ -12,7 +14,7 @@
 | tab | `自由视频`（`index.html`，`data-view="videogen-view"`，排在「生图」后、`画布` 前；所有登录用户可见） |
 | 前端 | `app/web/static/videogen.js`（`window.VideoGenUI = { enter, refresh, leave }`）+ `videogen.css` |
 | 入口 | 首次点 tab 时由 `app.js::switchView` 调 `VideoGenUI.enter()`；`restoreView` 白名单含 `videogen-view` |
-| 左栏 | 提示词 / 反向提示词 / 参考图（≤10）/ 参考视频（≤5）/ 参考音频（≤5）/ 模式·分辨率·比例 / 时长·条数·种子 / 配音·扩写·水印 |
+| 左栏 | 模型（Wan 3.0 / HappyWan）/ 提示词 / 反向提示词 / 参考图（按模型 ≤10 或 ≤50）/ 参考视频（≤5 或 ≤10）/ 参考音频（≤5 或 ≤10）/ 模式·分辨率·比例 / 时长·条数·种子 / 配音·扩写·水印 |
 | 右栏 | 生成记录：状态徽标、进度、参考素材缩略、分镜视频网格（可直接播放/下载）、取消与删除 |
 | 轮询 | 4 秒一次，仅在本页可见且存在进行中任务时轮询，切走即停 |
 
@@ -28,7 +30,7 @@
 | --- | --- | --- |
 | GET | `/api/videogen/tasks?limit=40` | 任务列表（普通账号只看自己，admin 可看全部）；`{ ok, items[], configured, reason }` |
 | GET | `/api/videogen/tasks/<id>` | 单个任务详情 |
-| POST | `/api/videogen/tasks` | 建任务，JSON：`prompt, negative_prompt, mode, resolution, ratio, duration, count, seed, audio, prompt_extend, watermark, upload_ids[], video_ids[], audio_ids[]` → 201 |
+| POST | `/api/videogen/tasks` | 建任务，JSON：`model, prompt, negative_prompt, mode, resolution, ratio, duration, count, seed, audio, prompt_extend, watermark, upload_ids[], video_ids[], audio_ids[]` → 201 |
 | POST | `/api/videogen/upload` | **原始字节流**上传参考视频/音频：`X-Kind: video\|audio`、`X-File-Name`（URL 编码）、body 为文件本身 → `{ ok, upload_id, kind, name, size_mb, duration? }` |
 | GET | `/api/videogen/tasks/<id>/videos/<n>` | 第 n 条成品（支持 Range；`?download=1` 变附件） |
 | GET | `/api/videogen/tasks/<id>/refs/<kind>/<n>` | 参考素材回看（kind ∈ image/video/audio） |
@@ -39,23 +41,51 @@
 建任务时只传 `upload_ids`。任务创建后图片会**复制**进 `web-data/videogen/files/<id>/image<n>.<ext>`，
 uploads 目录后续被删也不影响复现。
 
+### 2.5 双模型（wan3.0 / HappyWan）
+
+两个模型**共用同一个端点、同一把 Key**，`POST /api/videogen/tasks` 里用 `model` 选择；
+不传则回落到 `server/config.json` 的 `wan.model`（认不出时用 `wan3.0-video`）。每个模型的下拉项、
+时长列表、上限与「支持哪些开关」都由 `GET /api/bootstrap` 的 `service.videogen.models[]` 下发，
+前端不复制规则。
+
+| | `wan3.0-video`（Wan 3.0） | `happywan`（HappyWan） |
+| --- | --- | --- |
+| 参考图 | ≤10 张 | ≤50 张 |
+| 参考视频 | ≤5 段，单段 1–15 秒、总 ≤15 秒 | ≤10 段，单段 1–45 秒、总 ≤45 秒 |
+| 参考音频 | ≤5 段 | ≤10 段 |
+| 输出时长 | 2–30 秒或 `-1` | 2–45 秒或 `-1`（编辑固定 `-1`） |
+| 输入+输出总时长 | ≤30 秒 | 不叠加校验 |
+| 提示词上限 | 20000 | 25000 |
+| `seed` | 支持 | **不支持**（请求里会被忽略，前端置灰） |
+| `negative_prompt` | 支持 | **不支持**（忽略并置灰） |
+| `prompt_extend` | 支持 | **不支持**（忽略并置灰） |
+| 编辑比例 | 可选（`adaptive` 以外的也行） | 固定 `adaptive`（跟随参考视频） |
+| 请求体差异 | `parameters.seed` / `prompt_extend` / `input.negative_prompt` | `parameters.reference_task_type`（`edit`/`reference`/`auto`），不带上面三项 |
+
+映射在 `app/wan_api.py`：`resolve_video_model()` → `model_limits()` / `MODEL_LIMITS`，
+`to_wire_body(body, provider, model)` 里 HappyWan 走 `_happywan_wire_body()`（其余走原来的
+`_dashscope_wire_body()`）。`validate_task()` 按模型做二次校验；`WanClient.build_body()` 用
+`cfg.model`，自由视频每条任务按 `record["model"]` 临时构造 client（`manager._make_client`）。
+
 ## 3. 参数口径（`app/videogen/models.py`）
 
 | 字段 | 取值 | 备注 |
 | --- | --- | --- |
-| `mode` | `auto` / `reference` / `edit` | `auto`：有参考视频→`edit`，否则→`reference`；`edit` 必须至少 1 段参考视频 |
-| `resolution` | `480P` / `720P` / `1080P` | 默认 1080P |
-| `ratio` | `adaptive` / `21:9` / `16:9` / `4:3` / `1:1` / `3:4` / `9:16` | 默认 16:9；`reference` 模式不允许 `adaptive`（引擎会拒），选了会自动回落 |
-| `duration` | 2–30 或 `-1` | `-1` = 自动（仅 `edit` 有意义）；`reference` 下 `-1` 归 5 |
+| `model` | `wan3.0-video` / `happywan` | 下拉切换；默认取 `config.json.wan.model`，认不出用 wan3.0-video |
+| `mode` | `auto` / `reference` / `edit` | `auto`：有参考视频→`edit`，否则→`reference`；`edit` 必须至少 1 段参考视频。**页面默认 `edit`** |
+| `resolution` | `480P` / `720P` / `1080P` | **页面默认 720P** |
+| `ratio` | `adaptive` / `21:9` / `16:9` / `4:3` / `1:1` / `3:4` / `9:16` | **页面默认 9:16**；`reference` 模式不允许 `adaptive`（引擎会拒），选了会自动回落；HappyWan 编辑固定 `adaptive` |
+| `duration` | 2–30（wan3.0）/ 2–45（happywan）或 `-1` | `-1` = 自动（仅 `edit` 有意义）；`reference` 下 `-1` 归 5 |
 | `count` | 1–4 | 每次提交都重新提交一次引擎（不是一条任务多段） |
-| `seed` | 空 / `-1` / 0–2147483647 | 空表示不传 |
-| `audio` | bool | 生成配音 |
-| `prompt_extend` | bool | 提示词扩写；传 `fileUrl`/`linkUrl` 时引擎要求必开 |
+| `seed` | 空 / `-1` / 0–2147483647 | 空表示不传；**HappyWan 不支持，填了也忽略** |
+| `audio` | bool | 生成配音；**页面默认勾选** |
+| `prompt_extend` | bool | 提示词扩写；传 `fileUrl`/`linkUrl` 时引擎要求必开；**HappyWan 不支持** |
 | `watermark` | bool | 加水印 |
 
-硬约束（超了直接 400，文案中文）：提示词 ≤20000、反向提示词 ≤2000、参考图 ≤10（单张 ≤20MB）、
-参考视频 ≤5（单段 1–15 秒、总时长 ≤15 秒、单段 ≤100MB、mp4/mov/m4v）、参考音频 ≤5（wav/mp3、≤15MB）、
-输入总时长 + 输出时长 ≤30 秒。
+硬约束（超了直接 400，文案中文，按模型取值）：提示词 ≤20000（HappyWan 25000）、反向提示词 ≤2000、
+参考图 ≤10（HappyWan 50，单张 ≤20MB）、参考视频 ≤5（HappyWan 10，单段 1–15 / 1–45 秒、总 ≤15 / ≤45 秒、
+单段 ≤100MB、mp4/mov/m4v）、参考音频 ≤5（HappyWan 10，wav/mp3、≤15MB）、
+输入总时长 + 输出时长 ≤30 秒（HappyWan 不叠加校验）。
 
 **参考视频 / 音频必须有公网 URL**：官方不接受 Base64，所以 COS 关闭时这两类素材会报
 「参考视频/音频需要开启 COS…」——纯文生视频和图生视频不受影响（图片走 Base64）。
@@ -65,7 +95,7 @@ uploads 目录后续被删也不影响复现。
 
 | 路径 | 内容 |
 | --- | --- |
-| `web-data/videogen/tasks/<id>.json` | 任务记录（32 位 hex id、owner、参数、`refs`、`shots[]`、状态、消息） |
+| `web-data/videogen/tasks/<id>.json` | 任务记录（32 位 hex id、owner、`model`、参数、`refs`、`shots[]`、状态、消息） |
 | `web-data/videogen/files/<id>/` | `image<n>.<ext>` / `video<n>.<ext>` / `audio<n>.<ext>` 参考副本 + `shot-<n>.mp4` 成品 |
 | `web-data/videogen/uploads/<id>.json` | 参考视频/音频的元数据（`file` 指向上传的真实文件） |
 
@@ -90,9 +120,10 @@ uploads 目录后续被删也不影响复现。
 ## 7. 测试
 
 ```bash
-python tests/test_videogen.py     # 离线、不花钱：10 组用例，桩掉 WanClient / uploader / 下载
+python tests/test_videogen.py     # 离线、不花钱：11 组用例，桩掉 WanClient / uploader / 下载
 python tests/run_all.py           # 全套（含本 tab）
 ```
 
-覆盖：bootstrap 选项、文生视频、图生视频、参考视频编辑（含音频）、Range/下载/素材回看、
+覆盖：bootstrap 选项（含双模型能力）、文生视频、图生视频、参考视频编辑（含音频）、
+HappyWan（45 秒 / wire 字段映射 / 忽略种子与反向提示词）、Range/下载/素材回看、
 参数校验 400、owner 隔离与 admin 全量、401、取消、删除。

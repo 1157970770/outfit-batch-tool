@@ -1,4 +1,4 @@
-﻿/* ============================================================
+/* ============================================================
    自由视频 tab（通用 wan3.0）
    ------------------------------------------------------------
    · 选项（模式 / 分辨率 / 比例 / 时长 / 上限）全部来自
@@ -94,12 +94,38 @@
   // ------------------------------------------------------------ 选项
 
   function limits() {
-    return (state.options && state.options.limits) || {};
+    const spec = modelSpec();
+    return (spec && spec.limits) || (state.options && state.options.limits) || {};
+  }
+
+  // 当前选中的模型能力（下拉没建好时回落到第一个 / 顶层 limits）。
+  function modelSpec() {
+    const options = state.options || {};
+    const list = options.models || [];
+    const select = $('vg-model');
+    const value = (select && select.value)
+      || (options.defaults && options.defaults.model)
+      || (list[0] && list[0].value)
+      || '';
+    return list.find((item) => item.value === value) || list[0] || null;
+  }
+
+  function supports(key) {
+    const spec = modelSpec();
+    return !!(spec && spec.supports && spec.supports[key]);
   }
 
   function hintText() {
     const options = state.options || {};
-    const parts = [`总时长 = 参考视频 + 输出，最多 30 秒；一条最多 ${limits().max_count || 4} 个分镜（分别计费）。`];
+    const spec = modelSpec() || {};
+    const lim = limits();
+    const parts = [];
+    const total = Number(lim.video_max_seconds) || 0;
+    const io = Number(lim.video_input_plus_output) || 0;
+    if (io) parts.push(`参考视频 + 输出合计最多 ${io} 秒`);
+    else if (total) parts.push(`参考视频合计最多 ${total} 秒`);
+    parts.push(`一条最多 ${lim.max_count || 4} 个分镜（分别计费）。`);
+    if (spec.supports && !spec.supports.seed) parts.push('这个模型不支持随机种子 / 反向提示词。');
     if (options.cos_enabled === false) {
       parts.push('未启用 COS：只能传参考图（走 Base64）；参考视频 / 音频需要 COS。');
     }
@@ -115,6 +141,22 @@
       return;
     }
 
+    const modelSelect = $('vg-model');
+    const hasModelList = !!(options.models && options.models.length);
+    const models = hasModelList
+      ? options.models
+      : [{ value: (options.defaults && options.defaults.model) || 'wan3.0-video',
+           label: options.model || 'Wan 3.0', limits: options.limits,
+           hint: '服务端未下发模型列表：多半是后台进程还在跑旧代码，重启服务后再刷新本页。',
+           supports: { seed: true, negative_prompt: true, prompt_extend: true } }];
+    modelSelect.replaceChildren();
+    models.forEach((item) => {
+      const option = new Option(item.label || item.value, item.value);
+      if (item.hint) option.title = item.hint;
+      modelSelect.append(option);
+    });
+    modelSelect.value = (options.defaults && options.defaults.model) || models[0].value;
+
     const mode = $('vg-mode');
     mode.replaceChildren();
     (options.modes || []).forEach((item) => mode.append(new Option(item.label || item.value, item.value)));
@@ -127,9 +169,7 @@
     ratio.replaceChildren();
     (options.ratios || []).forEach((item) => ratio.append(new Option(item.label || item.value, item.value)));
 
-    const duration = $('vg-duration');
-    duration.replaceChildren();
-    (options.durations || []).forEach((item) => duration.append(new Option(item.label || String(item.value), String(item.value))));
+    fillModelDurations();
 
     const maxCount = Math.max(1, Math.min(8, Number(limits().max_count) || 4));
     const count = $('vg-count');
@@ -140,7 +180,10 @@
     if (defaults.mode) mode.value = defaults.mode;
     if (defaults.resolution) resolution.value = defaults.resolution;
     if (defaults.ratio) ratio.value = defaults.ratio;
-    duration.value = String(defaults.duration != null ? defaults.duration : 5);
+    const duration = $('vg-duration');
+    if (defaults.duration != null && Array.from(duration.options).some((item) => item.value === String(defaults.duration))) {
+      duration.value = String(defaults.duration);
+    }
     count.value = String(defaults.count || 1);
     $('vg-audio').checked = !!defaults.audio;
     $('vg-prompt-extend').checked = defaults.prompt_extend !== false;
@@ -152,6 +195,74 @@
       ? hintText()
       : (options.reason || '自由视频未配置：检查 server/config.json 的 wan.api_key / wan.model。');
     if (!configured) showError(options.reason || '');
+    applyModelUi();
+    syncMode();
+  }
+
+  // 时长下拉随模型变化：wan3.0 是 5/7/10/15，HappyWan 是 5/10/15/30/45。
+  function fillModelDurations() {
+    const host = $('vg-duration');
+    if (!host) return;
+    const spec = modelSpec() || {};
+    const items = spec.durations || (state.options && state.options.durations) || [];
+    host.replaceChildren();
+    items.forEach((item) => host.append(new Option(item.label || `${item.value} 秒`, String(item.value))));
+  }
+
+  // 模型能力映射到控件：不支持的能力直接禁用/清空，避免用户白填。
+  function applyModelUi() {
+    const spec = modelSpec() || {};
+    const lim = limits();
+    const hint = $('vg-model-hint');
+    if (hint) hint.textContent = spec.hint ? ('[v3] ' + spec.hint) : '';
+
+    if ($('vg-image-limit')) $('vg-image-limit').textContent = `最多 ${lim.max_images || 10} 张`;
+    if ($('vg-video-limit')) {
+      const total = Number(lim.video_max_seconds) || 0;
+      const seg = total ? `，合计 ≤${total} 秒` : '';
+      $('vg-video-limit').textContent = `≤${lim.max_videos || 5} 段${seg}`;
+    }
+    if ($('vg-audio-limit')) $('vg-audio-limit').textContent = `≤${lim.max_audios || 5} 段`;
+
+    const prompt = $('vg-prompt');
+    prompt.maxLength = Number(lim.prompt_limit) || 20000;
+
+    const negative = $('vg-negative');
+    const supportsNegative = supports('negative_prompt');
+    negative.disabled = !supportsNegative;
+    negative.placeholder = supportsNegative
+      ? '不希望出现的内容，例如：模糊、文字、多余手指'
+      : '这个模型不支持反向提示词';
+    if (!supportsNegative) negative.value = '';
+
+    const seed = $('vg-seed');
+    const supportsSeed = supports('seed');
+    seed.disabled = !supportsSeed;
+    if (!supportsSeed) {
+      seed.value = '';
+      seed.placeholder = '这个模型不支持种子';
+    } else {
+      seed.placeholder = '随机';
+    }
+
+    const extend = $('vg-prompt-extend');
+    const supportsExtend = supports('prompt_extend');
+    extend.disabled = !supportsExtend;
+    if (!supportsExtend) extend.checked = false;
+
+    updateCount();
+    if (state.options && state.options.configured) {
+      $('vg-hint').textContent = hintText();
+    }
+  }
+
+  function onModelChange() {
+    fillModelDurations();
+    const duration = $('vg-duration');
+    if (duration && Array.from(duration.options).some((item) => item.value === '5')) {
+      duration.value = '5';
+    }
+    applyModelUi();
     syncMode();
   }
 
@@ -170,16 +281,36 @@
   }
 
   // 「自动」在有参考视频时按编辑走，所以 adaptive 只在确定是编辑时才可选。
+  // HappyWan 的编辑链路官方要求固定「跟随参考视频比例」+「智能时长」。
   function syncMode() {
     const mode = $('vg-mode');
     const ratio = $('vg-ratio');
+    const duration = $('vg-duration');
     if (!mode || !ratio) return;
     const choice = mode.value;
     const hasVideo = state.videos.length > 0;
     const editing = choice === 'edit' || (choice === 'auto' && hasVideo);
+    const happywan = (modelSpec() || {}).value === 'happywan';
+
     const adaptive = Array.from(ratio.options).find((item) => item.value === 'adaptive');
     if (adaptive) adaptive.disabled = !editing;
+    Array.from(ratio.options).forEach((item) => {
+      item.disabled = item === adaptive ? !editing : (happywan && editing);
+    });
     if (!editing && ratio.value === 'adaptive') ratio.value = '16:9';
+    if (happywan && editing) ratio.value = 'adaptive';
+
+    if (duration) {
+      if (happywan && editing) {
+        if (Array.from(duration.options).some((item) => item.value === '-1')) duration.value = '-1';
+        duration.disabled = true;
+        duration.title = 'HappyWan 视频编辑固定智能时长';
+      } else {
+        duration.disabled = false;
+        duration.title = '';
+      }
+    }
+
     const spec = ((state.options || {}).modes || []).find((item) => item.value === choice);
     $('vg-hint').textContent = state.options && state.options.configured
       ? `${spec && spec.hint ? spec.hint + '。' : ''}${hintText()}`
@@ -214,7 +345,7 @@
   async function addImages(files) {
     const list = Array.from(files || []);
     if (!list.length) return;
-    const limit = Math.max(1, Math.min(10, Number(limits().max_images) || 10));
+    const limit = Math.max(1, Number(limits().max_images) || 10);
     const room = limit - state.images.length - state.uploading;
     if (room <= 0) { showError(`参考图最多 ${limit} 张，先移除几张再添加。`); return; }
     showError('');
@@ -364,16 +495,17 @@
 
     const seedText = $('vg-seed').value.trim();
     const payload = {
+      model: $('vg-model').value,
       prompt,
-      negative_prompt: $('vg-negative').value.trim(),
+      negative_prompt: supports('negative_prompt') ? $('vg-negative').value.trim() : '',
       mode: $('vg-mode').value,
       resolution: $('vg-resolution').value,
       ratio: $('vg-ratio').value,
       duration: Number($('vg-duration').value),
       count: Number($('vg-count').value) || 1,
-      seed: seedText === '' ? null : Number(seedText),
+      seed: supports('seed') && seedText !== '' ? Number(seedText) : null,
       audio: $('vg-audio').checked,
-      prompt_extend: $('vg-prompt-extend').checked,
+      prompt_extend: supports('prompt_extend') && $('vg-prompt-extend').checked,
       watermark: $('vg-watermark').checked,
       upload_ids: state.images.map((item) => item.upload_id),
       video_ids: state.videos.map((item) => item.upload_id),
@@ -451,7 +583,9 @@
 
     card.append(el('p', 'vg-task-prompt', task.prompt || ''));
 
+    const modelItem = ((state.options || {}).models || []).find((item) => item.value === task.model);
     const metaParts = [
+      modelItem ? modelItem.label : (task.model || ''),
       modeLabel(task.mode_choice) || task.mode,
       task.resolution,
       task.ratio,
@@ -591,6 +725,7 @@
     state.bound = true;
 
     $('vg-prompt').addEventListener('input', updateCount);
+    $('vg-model').addEventListener('change', onModelChange);
     $('vg-mode').addEventListener('change', syncMode);
     $('vg-files').addEventListener('change', (event) => {
       addImages(event.target.files);
@@ -626,9 +761,59 @@
     updateCount();
   }
 
+  // 版面兜底（2026-12-08）：浏览器若还缓存着旧版 videogen.css，三列会按内容
+  // 定宽（“视频编辑”比“9:16 竖屏”长，列宽就一列比一列窄），模型下拉也会铺满
+  // 整行。这里用内联样式把关系钉死，不依赖 CSS 是否命中缓存；新 CSS 下这些值与
+  // 样式表一致，等于重复设置一次，没有副作用。
+  function normalizeLayout() {
+    document.querySelectorAll('.vg-grid-3').forEach((grid) => {
+      grid.style.display = 'flex';
+      grid.style.flexWrap = 'wrap';
+      grid.style.gap = '10px';
+      Array.from(grid.children).forEach((field) => {
+        field.style.flex = '1 1 0';
+        field.style.minWidth = '0';
+      });
+      grid.querySelectorAll('select, input').forEach((control) => {
+        control.style.width = '100%';
+        control.style.boxSizing = 'border-box';
+        control.style.height = '36px';
+        control.style.padding = '0 10px';
+        control.style.lineHeight = 'normal';
+      });
+    });
+    const modelField = document.querySelector('.vg-field-model');
+    if (modelField) {
+      modelField.style.display = 'grid';
+      modelField.style.gridTemplateColumns = 'minmax(0, 1fr)';
+      modelField.style.alignItems = 'start';
+      modelField.style.gap = '6px';
+      const modelSelect = modelField.querySelector('select');
+      if (modelSelect) {
+        modelSelect.style.width = '100%';
+        modelSelect.style.maxWidth = '320px';
+        modelSelect.style.height = '36px';
+        modelSelect.style.padding = '0 10px';
+        modelSelect.style.lineHeight = 'normal';
+        modelSelect.style.boxSizing = 'border-box';
+      }
+    }
+    const modelRow = document.querySelector('.vg-model-row');
+    if (modelRow) modelRow.style.overflow = 'visible';
+    const modelHint = $('vg-model-hint');
+    if (modelHint) {
+      modelHint.style.margin = '0';
+      modelHint.style.maxWidth = '100%';
+      modelHint.style.whiteSpace = 'normal';
+      modelHint.style.overflowWrap = 'normal';
+      modelHint.style.lineHeight = '1.5';
+    }
+  }
+
   function enter() {
     bind();
     ensureOptions();
+    normalizeLayout();
     if (!state.tasks.length) updateCount();
     refresh();
   }

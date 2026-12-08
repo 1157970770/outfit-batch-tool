@@ -29,7 +29,7 @@ from test_batches import (body, build_manifest, build_rows, build_settings,  # n
                           call, start_server, write_workbook)
 from app import media as media_mod  # noqa: E402
 from app.videogen import manager as manager_mod  # noqa: E402
-from app.wan_api import SubmitResult, TaskResult, WaitStopped  # noqa: E402
+from app.wan_api import SubmitResult, TaskResult, WaitStopped, to_wire_body  # noqa: E402
 from app.web.server import WebApplication  # noqa: E402
 
 MOCK_BASE = "http://127.0.0.1:1"        # 占位地址：本套件不会真的发请求
@@ -143,7 +143,13 @@ def main() -> int:
 
     app = WebApplication(settings)
     rec = Recorder()
-    app.videogen._client_factory = lambda: FakeClient(rec)
+    created_models: list[str | None] = []
+
+    def make_client(model=None):
+        created_models.append(model)
+        return FakeClient(rec)
+
+    app.videogen._client_factory = make_client
     app.videogen._uploader = lambda: FakeUploader()
     downloads: list[tuple] = []
 
@@ -181,8 +187,19 @@ def main() -> int:
         assert len(options["resolutions"]) == 3 and len(options["ratios"]) == 7, options
         assert -1 in [item["value"] for item in options["durations"]], options
         assert options["limits"]["max_count"] == 4, options
-        assert options["defaults"]["mode"] == "auto", options
-        print("  ✓ bootstrap 下发模式/分辨率/比例/时长与上限")
+        model_values = [item["value"] for item in options["models"]]
+        assert model_values == ["wan3.0-video", "happywan"], options["models"]
+        assert options["defaults"]["model"] in model_values, options["defaults"]
+        happy = next(item for item in options["models"] if item["value"] == "happywan")
+        assert happy["supports"] == {"seed": False, "negative_prompt": False, "prompt_extend": False}, happy
+        assert 45 in [item["value"] for item in happy["durations"]], happy["durations"]
+        assert happy["limits"]["max_images"] == 50 and happy["limits"]["prompt_limit"] == 25000, happy
+        # 首页默认值由后端下发（2026-11-24 起：视频编辑 / 9:16 / 720P / 生成配音开启）
+        assert options["defaults"]["mode"] == "edit", options
+        assert options["defaults"]["resolution"] == "720P", options
+        assert options["defaults"]["ratio"] == "9:16", options
+        assert options["defaults"]["audio"] is True, options
+        print("  ✓ bootstrap 下发模式/分辨率/比例/时长、首页默认值与上限")
 
         # 2. 文生视频：没有参考素材 → auto 落到 reference，2 条约等于 2 次提交
         code, _, raw = call(alice, base, "/api/videogen/tasks", "POST", {
@@ -193,6 +210,7 @@ def main() -> int:
         assert code == 201, (code, raw)
         task = body(raw)["task"]
         task_id = task["id"]
+        assert task["model"] == "wan3.0-video", task
         assert task["mode"] == "reference" and task["mode_choice"] == "auto", task
         assert task["count"] == 2 and len(task["shots"]) == 2 and task["active"] is True, task
 
@@ -263,6 +281,43 @@ def main() -> int:
         assert edit_task["status"] == "已完成", edit_task
         print("  ✓ 参考视频编辑：视频/音频原始上传 → edit + adaptive + 时长自动")
 
+        # 4b. HappyWan：同一接口换模型；45 秒、忽略种子/反向提示词，wire 用 reference_task_type
+        code, _, raw = call(alice, base, "/api/videogen/tasks", "POST", {
+            "prompt": "一只橘猫在窗台上伸懒腰，阳光斜射", "model": "happywan",
+            "mode": "reference", "resolution": "1080P", "ratio": "16:9",
+            "duration": 45, "count": 1, "seed": 123, "negative_prompt": "模糊",
+        })
+        assert code == 201, (code, raw)
+        hw_task = body(raw)["task"]
+        assert hw_task["model"] == "happywan", hw_task
+        assert hw_task["duration"] == 45, hw_task
+        assert hw_task["seed"] is None and hw_task["negative_prompt"] == "", hw_task
+        hw_task = wait_done(alice, base, hw_task["id"])
+        assert hw_task["status"] == "已完成", hw_task
+        assert "happywan" in created_models, created_models
+        assert created_models[-1] == "happywan", created_models
+
+        wire = to_wire_body(
+            {"prompt": "p", "mode": "reference", "imageUrls": ["https://x/1.png"],
+             "duration": 45, "resolution": "1080P", "aspectRatio": "16:9",
+             "negativePrompt": "模糊", "seed": 7, "promptExtend": True},
+            "dashscope", "happywan")
+        assert wire["model"] == "happywan", wire
+        assert wire["parameters"]["reference_task_type"] == "reference", wire
+        assert "seed" not in wire["parameters"] and "prompt_extend" not in wire["parameters"], wire
+        assert "negative_prompt" not in wire["input"], wire
+        edit_wire = to_wire_body(
+            {"prompt": "p", "mode": "edit", "videoUrls": ["https://x/1.mp4"],
+             "duration": 10, "aspectRatio": "16:9"}, "dashscope", "happywan")
+        assert edit_wire["parameters"]["reference_task_type"] == "edit", edit_wire
+        assert edit_wire["parameters"]["duration"] == -1, edit_wire
+        assert edit_wire["parameters"]["ratio"] == "adaptive", edit_wire
+        wan_wire = to_wire_body(
+            {"prompt": "p", "mode": "reference", "seed": 7, "promptExtend": True},
+            "dashscope", "wan3.0-video")
+        assert wan_wire["parameters"]["seed"] == 7 and wan_wire["parameters"]["prompt_extend"] is True, wan_wire
+        print("  ✓ HappyWan：45 秒 / 无种子与反向提示词 / reference_task_type 映射")
+
         # 5. 取片：inline 给 <video>，download=1 是附件；参考素材也能回看
         shot_url = edit_task["shots"][0]["url"]
         code, headers, raw = call(alice, base, shot_url)
@@ -281,6 +336,8 @@ def main() -> int:
             ({"prompt": "x", "mode": "edit"}, 400),                       # edit 必须带参考视频
             ({"prompt": "x", "mode": "reference", "ratio": "adaptive"}, 400),
             ({"prompt": "x", "duration": 1}, 400),                        # 只允许 -1 或 2–30
+            ({"prompt": "x", "model": "wan3.5"}, 400),                  # 只认 wan3.0-video / happywan
+            ({"prompt": "x", "duration": 45}, 400),                       # wan3.0 仍限 30 秒
             ({"prompt": "x", "duration": 60}, 400),
             ({"prompt": "x", "count": 9}, 400),                           # max_count=4
             ({"prompt": "x" * 20001}, 400),

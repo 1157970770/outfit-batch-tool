@@ -32,7 +32,7 @@ from app.runtime import build_storages
 from app.wan_api import (TaskCanceled, TaskExpired, WaitStopped, WaitTimeout,
                          WanClient, WanConfig, WanError, estimate_cost,
                          global_small_inflight)
-from app.videogen.models import (MAX_IMAGES, VideoGenError, as_bool,
+from app.videogen.models import (VideoGenError, as_bool,
                                  now_text, options, validate_request)
 
 STATUS_QUEUED = "排队中"
@@ -105,8 +105,19 @@ class VideoGenManager:
             cos_enabled=appconfig.truthy(cfg.get("COS_ENABLED")),
         )
 
-    def _default_client(self) -> WanClient:
-        return WanClient(WanConfig.from_mapping(self.settings.config))
+    def _default_client(self, model: str | None = None) -> WanClient:
+        cfg = WanConfig.from_mapping(self.settings.config)
+        if model:
+            # 自由视频按任务选的模型覆盖配置里的默认模型；批量换装链路不传 model。
+            cfg.model = model
+        return WanClient(cfg)
+
+    def _make_client(self, model: str | None) -> WanClient:
+        """按任务模型建客户端；外部只接受无参工厂时降级（老测试桩兼容）。"""
+        try:
+            return self._client_factory(model)
+        except TypeError:
+            return self._client_factory()
 
     def _uploader(self):
         """懒建 SourceUploader；COS 关闭时返回 None（图片走 Base64）。"""
@@ -252,9 +263,6 @@ class VideoGenManager:
         videos = [self._resolve_upload(item, user, "video") for item in video_ids]
         audios = [self._resolve_upload(item, user, "audio") for item in audio_ids]
         images = list(images or [])
-        if len(images) > MAX_IMAGES:
-            raise VideoGenError(f"参考图最多 {MAX_IMAGES} 张。")
-
         fields = validate_request(payload, image_count=len(images),
                                   video_metas=videos, audio_count=len(audios))
 
@@ -301,6 +309,7 @@ class VideoGenManager:
         record = {
             "id": task_id,
             "owner": user["username"],
+            "model": fields["model"],
             "created_at": _iso_now(),
             "updated_at": _iso_now(),
             "started_at": "",
@@ -462,6 +471,7 @@ class VideoGenManager:
         out = {
             "id": task_id,
             "owner": record.get("owner") or "",
+            "model": record.get("model") or "wan3.0-video",
             "created_at": record.get("created_at") or "",
             "updated_at": record.get("updated_at") or "",
             "started_at": record.get("started_at") or "",
@@ -591,7 +601,7 @@ class VideoGenManager:
         self._persist(record)
 
         try:
-            client = self._client_factory()
+            client = self._make_client(record.get("model"))
         except WanError as exc:
             self._fail_all(record, str(exc))
             return

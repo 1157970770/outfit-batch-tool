@@ -17,6 +17,39 @@
   gap: 14px;
 }
 
+.vg-model-row {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper-2, #f8fafc);
+}
+
+/* 模型选择单独一行：标签在上、下拉在下（不用两列，auto 列会被剩余空间撑开、下拉被顶到最右） */
+.vg-field-model {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+}
+
+.vg-field-model > select {
+  width: 100%;
+  max-width: 320px;
+}
+
+.vg-model-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vg-field select:disabled,
+.vg-field input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .vg-field {
   display: grid;
   gap: 6px;
@@ -49,6 +82,17 @@
   line-height: 1.55;
 }
 
+/* 单行控件（2026-12-08 修）：全局 `input/select { height:32px }` 配上这里的
+   8px 上下内边距，内容盒只剩 16px，比一行文字还矮，「Wan 3.0」这类文字会被
+   裁掉下半截。改成 36px 高、上下内边距 0，文字在框里垂直居中、完整显示。 */
+.vg-field input[type="text"],
+.vg-field input[type="number"],
+.vg-field select {
+  height: 36px;
+  padding: 0 10px;
+  line-height: normal;
+}
+
 .vg-field textarea:focus,
 .vg-field input:focus,
 .vg-field select:focus {
@@ -70,6 +114,26 @@
 
 .vg-grid-3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* 三列严格等分（2026-12-08）：改成 flex + flex-basis:0，
+   不论里面放的是长下拉（视频编辑）还是短输入（随机），列宽都不会被内容带偏；
+   控件强制撑满列宽，避免某条 select/input 规则把它按内容宽度显示。 */
+.vg-grid.vg-grid-3 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.vg-grid.vg-grid-3 > .vg-field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.vg-grid.vg-grid-3 > .vg-field > select,
+.vg-grid.vg-grid-3 > .vg-field > input {
+  width: 100% !important;
+  box-sizing: border-box;
 }
 
 /* 参考图拖入区：沿用全局 .drop-zone 的观感，只补这里的高度与说明行。 */
