@@ -32,6 +32,7 @@ from pathlib import Path
 from app.core import (
     DURATION_MODE_ADAPTIVE, DURATION_MODE_FIXED, DURATION_MODES, resolve_output_duration,
 )
+from app.wan_api import VIDEO_MODELS, resolve_video_model
 from app.web.batch_archive import BatchArchive, BatchArchiveError
 from app.web.jobs import (
     MAX_IMAGE_SLOTS, UPLOAD_PATH_RE, _FAILED_RECORD_STATES, _redact,
@@ -694,7 +695,7 @@ class BatchManager:
             data = {key: batch.get(key) for key in (
                 "id", "batch_no", "title", "owner", "state", "image_upload_id", "image_name",
                 "category",
-                "prompt_id", "prompt", "resolution", "duration", "duration_mode", "audio",
+                "prompt_id", "prompt", "resolution", "duration", "duration_mode", "model", "audio",
                 "tag_filters", "tag_excludes",
                 "style_no", "tags",
                 "total_items", "done", "failed", "pending", "producing", "active_job_id",
@@ -805,6 +806,13 @@ class BatchManager:
             raise BatchError("输出时长只能是固定秒数或自适应。")
         if duration_mode == DURATION_MODE_ADAPTIVE:
             duration = DEFAULT_DURATION
+        # 视频模型：批次级冻结（建好不可改），生产时原样写进每一轮 job。
+        # 空 = 跟随 server/config.json → wan.model（老客户端/老批次零改动）。
+        model = str(data.get("model") or "").strip().lower()
+        if model:
+            model = resolve_video_model(model) or ""
+            if not model:
+                raise BatchError("视频模型只能是：" + " / ".join(VIDEO_MODELS) + "。")
         # 生成声音（配音）：批次级冻结（建好不可改），默认关；生产时原样写进 job。
         audio = _as_flag(data.get("audio"))
         # 多图：upload_ids 有序（槽位 1 = 定妆图）；缺省时回退老的单个 upload_id。
@@ -854,6 +862,8 @@ class BatchManager:
                 "image_name": (slots[0]["name"] if slots else ""),
                 "prompt_id": prompt_id, "prompt": prompt,
                 "resolution": resolution, "duration": duration, "duration_mode": duration_mode,
+                # 视频模型：批次级冻结；空字符串 = 跟随服务端默认模型。
+                "model": model,
                 # 生成声音：批次级开关，默认 False；生产时透传给 job → 引擎 parameters.audio。
                 "audio": audio,
                 "tag_filters": {}, "tag_excludes": {},
@@ -1255,6 +1265,8 @@ class BatchManager:
         duration_mode = self.duration_mode_of(batch)
         # 生成声音：批次级开关（老批次没有该字段 → False，保持「换装不出声」的老行为）。
         audio = _as_flag(batch.get("audio"))
+        # 视频模型：批次冻结值随每一轮 job 落盘（空 = 跟随服务端默认）。
+        model = resolve_video_model(str(batch.get("model") or "")) or ""
         # 先落「本次生产已开始」的标记，再建 job。jobs.create 之后任何一步失败（写盘、
         # 记账、标记条目）都不会让批次看起来还能再点一次生产——否则同一批条目会再建
         # 一个 job，云端会真的再出一遍片、再收一次钱。
@@ -1284,6 +1296,8 @@ class BatchManager:
                 duration_mode=duration_mode,
                 # 声音随 job 落盘：重试/重启接回时保持同一口径。
                 audio=audio,
+                # 模型随 job 落盘：重试/重启接回时不会被悄悄换回服务端默认。
+                model=model,
                 images=slots,
             )
         except ValueError as exc:
@@ -1319,6 +1333,8 @@ class BatchManager:
             # 这一轮用的定妆图快照：之后换图时，历史里还能看出「这一轮是哪张图跑的」。
             "image_upload_id": str(slots[0].get("upload_id") or ""),
             "image_name": str(slots[0].get("name") or ""),
+            # 这一轮用的视频模型（空 = 跟随服务端默认），历史轮次条据此标注。
+            "model": model,
         })
         batch["updated_at"] = time.time()
         batch.pop("pending_run", None)

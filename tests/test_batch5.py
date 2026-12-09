@@ -40,6 +40,8 @@ def check(cond: bool, message: str) -> None:
 def make_manager(tmp: Path) -> JobManager:
     settings = SimpleNamespace(
         data_dir=tmp,
+        # 真实 WebSettings 一定带 config；这里补上默认模型，避免走「配置缺省」分支时口径漂移。
+        config={"WAN_MODEL": "wan3.0-video"},
         max_active_jobs=2,
         max_active_small_jobs=1,
         max_active_per_user=2,

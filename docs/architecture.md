@@ -192,6 +192,7 @@ while not stop:
 | `prompt` / `prompt_id` | 实际提交的提示词 |
 | `resolution` / `duration` / `total` / `done` | 生成参数与进度 |
 | `duration_mode` | 输出时长策略快照：`fixed`（默认，恒发 `duration`）/ `adaptive`（逐条按模板分辨率解析）。缺省视为 `fixed`，老数据零迁移 |
+| `model` | 视频模型快照：`wan3.0-video` / `happywan`（大小写不敏感，**落盘的是具体键**）。建任务时就解析成具体值（不存空），历史/重试/审计直接据此显示；老 job 缺这个键 → 按 `config.wan.model` 兜底 |
 | `tags` | 6 栏位标签 `{top/lining/pants/shoes/scene/note}`（v0.10.0 起，top 必填进 COS 路径） |
 | `category` | 任务分类快照（`服装换装` / `项链手串`）。建批次时冻结、提交时从批次抄进 job，批次删了也能按分类统计；试跑/老任务为空，统计时归「未分类」 |
 | `style_no` | 旧款号字段（v0.9.0 老数据展示用，新任务不再写入） |
@@ -212,6 +213,7 @@ while not stop:
 | `prompt_id` / `prompt` | 提示词（不改 prompt；「图2…图10」由用户自己写）。绑定后仍可在步骤 4「分批生产」里改，只影响之后的生产 |
 | `resolution` / `duration` | 本批次参数（`duration` 仍存 7，镜像/历史页零迁移） |
 | `duration_mode` | 输出时长策略：`fixed`（默认）/ `adaptive`。**adaptive 时逐条解析**：模板 ≥7s → 发 `7`；4–7s → 发 `-1`（保持源时长，实测输出=模板时长）；<4s → 发 `4`（地板，避免 1–2s 成片动作做不完）。同一入口 `app/core.py::resolve_output_duration` 同时供引擎下发与预估，口径不会漂移。老批次无此字段 → `fixed` |
+| `model` | 视频模型：`wan3.0-video` / `happywan`，建批次时选定并**批次级冻结**（与画质/时长/定妆图同级）；空 = 跟随 `config.wan.model`（老调用方/老批次零迁移）。生产时原样写进每一轮 job，`runs[]` 每轮也留快照 |
 | `tags` | 6 栏位标签，建批次时填，冻结后不改（旧批次只有 `style_no`） |
 | `category` | 任务分类：`app/web/batches.py::TASK_CATEGORIES` 是唯一真源（现为 服装换装 / 项链手串），由 `/api/bootstrap` 下发前端。建批次时选、之后冻结；不传默认「服装换装」，传非法值 400（不静默归类）；老批次为空 → 统计归「未分类」 |
 | `style_no` | 旧款号字段（v0.9.0），仅老批次存在 |

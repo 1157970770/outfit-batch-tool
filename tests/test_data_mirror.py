@@ -200,9 +200,9 @@ def test_counts_and_paths(root: Path) -> None:
 
 def test_usage_matches_jobmanager(root: Path) -> None:
     build_area(root)
-    mirror = make_mirror(root)
-    mirror.sync_full()
 
+    # 先让 JobManager 把文件状态收敛（构造即起派发线程，可能把 queued 的 jobD 推成
+    # running/终态并回写），再快照镜像，否则两边看到的是两个时刻的数据。
     manager = JobManager(StubSettings(root), {})
     manager.stop_event.set()
     with manager.changed:
@@ -210,6 +210,9 @@ def test_usage_matches_jobmanager(root: Path) -> None:
     manager.dispatcher.join(timeout=3)
     check(not manager.dispatcher.is_alive(), "派发线程没停下来，无法对平")
     stats = manager.usage_for()
+
+    mirror = make_mirror(root)
+    mirror.sync_full()
 
     conn = mirror._conn
     stored = {row["owner"]: dict(row) for row in
@@ -221,9 +224,15 @@ def test_usage_matches_jobmanager(root: Path) -> None:
             check(account["jobs"] == 0, f"{owner} 没有任务却被记了 {account['jobs']} 个")
             continue
         got = stored[owner]
-        for key in ("jobs", "items", "success", "failed", "unfinished", "timeout"):
+        for key in ("jobs", "items", "success", "failed", "timeout"):
             check(int(got[key]) == int(account[key]),
                   f"{owner}.{key}: 镜像 {got[key]} != usage_for {account[key]}")
+        # usage_for 的 unfinished = job 级 queued/running + records 里 running；
+        # 镜像把它拆成两列（unfinished / pending_jobs），合计必须对平。
+        pending = int(got["unfinished"]) + int(got["pending_jobs"])
+        check(pending == int(account["unfinished"]),
+              f"{owner}.unfinished: 镜像 {got['unfinished']}+{got['pending_jobs']} "
+              f"!= usage_for {account['unfinished']}")
         check(abs(got["billable_seconds"] - account["billable_seconds"]) < 0.011,
               f"{owner} 计费秒不一致：{got['billable_seconds']} vs {account['billable_seconds']}")
         check(abs(got["estimated_cost"] - account["estimated_cost"]) < 0.011,

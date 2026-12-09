@@ -160,6 +160,9 @@ def main() -> int:
         assert mock_state["last_body"]["input"]["prompt"] == custom_prompt
         # 声音开关默认关：job 与引擎组包（parameters.audio）都必须是 False。
         assert job["audio"] is False, job
+        # 不传 model 时任务落服务端默认模型（具体键，不是空串），请求体也必须是它
+        assert job["model"] == "wan3.0-video", job
+        assert mock_state["last_body"]["model"] == "wan3.0-video", mock_state["last_body"]
         assert mock_state["last_body"]["parameters"]["audio"] is False, \
             mock_state["last_body"]["parameters"]
 
@@ -184,6 +187,33 @@ def main() -> int:
             mock_state = json.loads(response.read().decode("utf-8"))
         assert mock_state["last_body"]["parameters"]["audio"] is True, \
             mock_state["last_body"]["parameters"]
+
+        # 视频模型：操作人员可在小批量页选模型；认不出的模型立刻 400，选中项随任务落盘并进请求体。
+        code, _, bad_model = call(alice, base, "/api/jobs", "POST", {
+            "upload_id": upload_id, "selection": "selected", "template_id": "001", "count": 1,
+            "prompt_id": prompt_id, "prompt": custom_prompt, "resolution": "480P", "duration": 5,
+            "model": "sora-video", "tags": {"top": "AW26-145"}})
+        assert code == 400 and "模型" in json.loads(bad_model)["error"], (code, bad_model)
+        code, _, modeled = call(alice, base, "/api/jobs", "POST", {
+            "upload_id": upload_id, "selection": "selected", "template_id": "001", "count": 1,
+            "prompt_id": prompt_id, "prompt": custom_prompt, "resolution": "480P", "duration": 5,
+            "model": "HappyWan", "tags": {"top": "AW26-145"}})
+        assert code == 201, (code, modeled)
+        modeled_job = json.loads(modeled)["job"]
+        assert modeled_job["model"] == "happywan", modeled_job   # 大小写不敏感，落盘小写
+        deadline = time.time() + 40
+        while time.time() < deadline:
+            code, _, raw = call(alice, base, f"/api/jobs/{modeled_job['id']}")
+            assert code == 200
+            modeled_job = json.loads(raw)["job"]
+            if modeled_job["status"] in {"succeeded", "partial", "failed", "canceled"}:
+                break
+            time.sleep(0.25)
+        assert modeled_job["status"] == "succeeded", modeled_job
+        with urllib.request.urlopen(f"http://127.0.0.1:{mock_port}/stats", timeout=5) as response:
+            mock_state = json.loads(response.read().decode("utf-8"))
+        assert mock_state["last_body"]["model"] == "happywan", mock_state["last_body"]
+        print("  ✓ 视频模型：小批量可选 happywan，非法模型 400，任务与请求体都带选中模型")
 
         code, headers, video = call(alice, base, f"/api/jobs/{job_id}/download/001", headers={"Range": "bytes=0-9"})
         assert code == 206 and len(video) == 10, (code, len(video))
@@ -211,13 +241,13 @@ def main() -> int:
         code, _, _ = call(admin, base, "/api/login", "POST", {"username": "admin", "password": "admin-pass-123"})
         assert code == 200
         code, _, all_jobs = call(admin, base, "/api/jobs?scope=all")
-        # alice 两条：默认无声 + 勾选「生成声音」各一条
-        assert code == 200 and len(json.loads(all_jobs)["jobs"]) == 2
+        # alice 三条：默认无声 + 勾选「生成声音」+ 选 happywan 模型各一条
+        assert code == 200 and len(json.loads(all_jobs)["jobs"]) == 3
 
         # 历史分离：lane 过滤 + 分页字段，试跑页的历史入口靠它只取小批量
         code, _, small_only = call(admin, base, "/api/jobs?scope=all&lane=small&limit=10")
         small_payload = json.loads(small_only)
-        assert code == 200 and small_payload["total"] == 2, small_payload
+        assert code == 200 and small_payload["total"] == 3, small_payload
         assert all(job["lane"] == "small" for job in small_payload["jobs"]), small_payload
         code, _, big_only = call(admin, base, "/api/jobs?scope=all&lane=big")
         assert json.loads(big_only)["total"] == 0, big_only
@@ -273,10 +303,10 @@ def main() -> int:
         assert code == 200, code
         usage_body = json.loads(usage)
         usage_rows = {row["owner"]: row for row in usage_body["accounts"]}
-        assert usage_rows["alice"]["success"] == 2, usage_rows["alice"]
+        assert usage_rows["alice"]["success"] == 3, usage_rows["alice"]
         assert usage_rows["bob"]["success"] == 1, usage_rows["bob"]
-        assert usage_body["totals"]["success"] == 3, usage_body["totals"]
-        assert usage_body["totals"]["items"] == 3, usage_body["totals"]
+        assert usage_body["totals"]["success"] == 4, usage_body["totals"]
+        assert usage_body["totals"]["items"] == 4, usage_body["totals"]
         # 单价为 null 时必须走兜底价，否则账户花费永远是 0
         assert usage_rows["alice"]["estimated_cost"] > 0, usage_rows["alice"]
         assert usage_body["totals"]["estimated_cost"] > 0, usage_body["totals"]
@@ -295,7 +325,7 @@ def main() -> int:
         code, _, work = call(admin, base, "/api/admin/accounts/alice/work")
         assert code == 200, work
         work_data = json.loads(work)
-        assert work_data["total"] == 2, work_data
+        assert work_data["total"] == 3, work_data
         item = work_data["items"][0]
         assert item["template_id"] == "001" and item["template_name"] == "测试场景", item
         assert item["status"] == "success" and item["estimated_cost"], item

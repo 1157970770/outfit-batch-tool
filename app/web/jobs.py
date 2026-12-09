@@ -19,7 +19,8 @@ from app.core import (
 )
 from app.media import base64_budget_error
 from app.runtime import build_storages
-from app.wan_api import MAX_IMAGES, global_inflight, global_small_inflight
+from app.wan_api import (MAX_IMAGES, VIDEO_MODELS, global_inflight, global_small_inflight,
+                         resolve_video_model)
 from app.web.paths import relocate
 
 _SAFE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -393,6 +394,9 @@ class JobManager:
                # 输出时长策略：fixed = 整批用 duration；adaptive = 逐条按模板解析
                # （≥7s→7、4–7s→跟随模板、<4s→4），见 app.core.resolve_output_duration。
                duration_mode: str = DURATION_MODE_FIXED,
+               # 视频模型：空 = 跟随 server/config.json → wan.model（老客户端零改动）；
+               # 显式传值必须是 wan_api.VIDEO_MODELS 里的键。
+               model: str = "",
                audio: bool = False,
                audio_ref: dict | None = None,
                admin: bool = False, images: list[dict] | None = None) -> dict:
@@ -436,6 +440,21 @@ class JobManager:
         duration_mode = str(duration_mode or "").strip().lower() or DURATION_MODE_FIXED
         if duration_mode not in DURATION_MODES:
             raise ValueError("输出时长策略无效，请刷新页面后重试")
+        # 视频模型白名单：空表示跟随服务端默认（老客户端零改动），并立刻解析成具体键
+        # 存进 job——任务文件要能自证「这条是用哪个模型跑的」，历史/重试/审计都不靠猜。
+        # 写错立刻拒绝，不能静默回落成另一个模型（请求体与计费口径都不同）。
+        model_key = str(model or "").strip().lower()
+        if model_key:
+            model_key = resolve_video_model(model_key) or ""
+            if not model_key:
+                raise ValueError("视频模型无效，请刷新页面后重试")
+        else:
+            # settings 是 WebSettings 时 config 一定在；测试里的轻量假对象可能没有，
+            # 缺省按「没有服务端默认」处理，最后垫底成清单第一项。
+            cfg = getattr(self.settings, "config", None) or {}
+            model_key = resolve_video_model(cfg.get("WAN_MODEL")) or ""
+        if not model_key:
+            model_key = VIDEO_MODELS[0]
         # 上衣款号必填：COS 归档路径按它分段。tags 优先，老调用传 style_no 时兜底映射。
         job_tags = clean_tags(tags) if tags else ({"top": clean_style_no(style_no)} if clean_style_no(style_no) else {})
         if not job_tags.get("top"):
@@ -468,6 +487,8 @@ class JobManager:
             "prompt_id": prompt_id, "prompt": prompt,
             "templates": templates, "template_ids": [str(t["id"]) for t in templates],
             "resolution": resolution, "duration": duration, "duration_mode": duration_mode,
+            # 视频模型快照：建任务时即解析成具体键（老 job 缺这个键 → 跟随服务端默认）。
+            "model": model_key,
             # 是否让模型生成音轨（配音）。换装默认 False；试跑/批次勾选后才 True。
             "audio": bool(audio),
             # 参考音源快照（id/name/key）；没有就是 None，老数据同样缺这个键。
@@ -730,6 +751,9 @@ class JobManager:
                 audio_urls = [str(output_store.sign_url(str(audio_ref["key"]), AUDIO_REF_URL_EXPIRES))]
             except Exception:  # noqa: BLE001 - 签名失败只影响参考音源，不阻断整条任务
                 audio_urls = []
+        # 模型：job 上冻结的选择优先；老 job 没有该字段 → 跟随服务端默认。未知值垫底回默认，
+        # 避免手工改坏的任务文件把整批卡死在「未知视频模型」。
+        model_key = resolve_video_model(str(job.get("model") or cfg.get("WAN_MODEL") or "")) or "wan3.0-video"
         return BatchSpec(
             batch_id=Path(job["out_dir"]).name,
             image_path=job_image_paths[0] if job_image_paths else "",
@@ -737,7 +761,7 @@ class JobManager:
             prompt=job["prompt"], out_dir=Path(job["out_dir"]),
             templates=job["templates"], api_key=app_api_key(cfg), base=str(cfg.get("WAN_BASE_URL") or ""),
             provider=str(cfg.get("WAN_PROVIDER") or "dashscope"),
-            model=str(cfg.get("WAN_MODEL") or "wan3.0-video"), mode="edit",
+            model=model_key, mode="edit",
             resolution=job["resolution"], duration=job["duration"],
             duration_mode=str(job.get("duration_mode") or DURATION_MODE_FIXED),
             # 老 job 没有 audio 字段 → False，与改动前的「换装不出声」一致。
@@ -748,7 +772,10 @@ class JobManager:
             submit_min_interval=self.settings.submit_min_interval,
             poll_interval=float(cfg.get("WAN_POLL_INTERVAL") or 15),
             poll_timeout=int(cfg.get("WAN_POLL_TIMEOUT") or 1800),
-            expect_seconds=float(job["duration"]) if job["duration"] > 0 else 0,
+            # HappyWan 的视频编辑固定跟随模板时长：预期值交给 _run_one 逐条按模板算，
+            # 这里留 0（0 = 不比对），免得兜底值 7 秒把跟随片误判成时长不符。
+            expect_seconds=(0 if model_key == "happywan" else
+                            (float(job["duration"]) if job["duration"] > 0 else 0)),
             storage=output_store, template_storage=template_store,
             source_prefix=str(cfg.get("COS_SOURCE_PREFIX") or ""),
             # 单价必须带兜底：引擎不兜底，传全 null 会让每条记录的费用变成 None。
@@ -1009,6 +1036,8 @@ class JobManager:
                                tags=dict(source.get("tags") or {}), style_no=str(source.get("style_no") or ""),
                                # 策略必须透传：漏了会让「自适应」的失败重试退回固定 7 秒。
                                duration_mode=str(source.get("duration_mode") or ""),
+                               # 模型也必须透传：重试不能悄悄换回服务端默认模型。
+                               model=str(source.get("model") or ""),
                                # 声音开关同样透传（老任务没有该字段 → False）。
                                audio=bool(source.get("audio")),
                                # 参考音源也透传：只带 id/name/key，URL 由 _build_spec 现签。
@@ -1284,7 +1313,7 @@ class JobManager:
                 "id", "owner", "status", "created_at", "started_at", "finished_at",
                 "batch_id",                 "batch_ref", "image_name", "prompt_id", "template_ids", "resolution",
                 "category",
-                "duration", "duration_mode", "audio", "total", "done", "message", "log_tail", "cancel_requested",
+                "duration", "duration_mode", "model", "audio", "total", "done", "message", "log_tail", "cancel_requested",
                 "lane", "style_no", "tags")}
             # 复查超时任务（P0）的进度：前端据此显示「已复查 3/23」并保持轮询。
             state = job.get("recheck")

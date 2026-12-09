@@ -135,6 +135,8 @@ textarea {
 }
 
 .field select, .user-form select { font-weight: 400; }
+/* 视频模型说明：下拉下面一行灰字（HappyWan 的时长/配音口径与换装不同） */
+#model-hint { display: block; margin-top: 4px; font-size: 11.5px; line-height: 1.45; }
 .user-form label { margin: 0; }
 
 /* ------------------------------------------------------------ 登录 */

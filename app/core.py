@@ -33,7 +33,7 @@ try:                      # 作为包导入（测试/界面）
     from .wan_api import (
         MAX_IMAGES, STATUS_CANCELED, STATUS_FAILED, STATUS_SUCCEEDED, STATUS_UNKNOWN,
         TaskCanceled, TaskExpired, WaitStopped, WaitTimeout, WanClient, WanConfig, WanError,
-        estimate_cost,
+        estimate_cost, resolve_video_model,
     )
     from .media import (
         MediaError, SourceUploader, base64_budget_error, describe_media_source,
@@ -45,7 +45,7 @@ except ImportError:       # 直接 python3 app/core.py 时
     from wan_api import (  # type: ignore
         MAX_IMAGES, STATUS_CANCELED, STATUS_FAILED, STATUS_SUCCEEDED, STATUS_UNKNOWN,
         TaskCanceled, TaskExpired, WaitStopped, WaitTimeout, WanClient, WanConfig, WanError,
-        estimate_cost,
+        estimate_cost, resolve_video_model,
     )
     from media import (  # type: ignore
         MediaError, SourceUploader, base64_budget_error, describe_media_source,
@@ -733,6 +733,13 @@ class BatchRunner:
         if expect_seconds is None:
             # fixed + duration=-1（老批次的「跟随素材」）：预期就是模板时长。
             expect_seconds = template_seconds
+        if spec.mode == "edit" and resolve_video_model(spec.model) == "happywan":
+            # HappyWan 的视频编辑固定 duration=-1（时长跟随参考视频），页面上的
+            # 时长选项对它不生效；预期输出就是模板时长，不能拿固定档的 7 秒去比对，
+            # 否则「跟随模板出的片」会被误标成「时长与预期不符」。
+            request_duration = -1
+            if template_seconds:
+                expect_seconds = float(template_seconds)
         rec = {"id": tid, "record_id": new_record_id(), "template": tpl["url"], "status": "pending",
                "provider": spec.provider, "model": spec.model, "mode": spec.mode,
                "resolution": spec.resolution, "file": str(out_file),

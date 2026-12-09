@@ -315,6 +315,25 @@ def main() -> int:
         assert batch["duration"] == 7 and batch["duration_mode"] == "fixed", batch   # 默认固定 7 秒
         # 声音默认关（老行为）：批次没传 audio 时公开字段必须是 False。
         assert batch["audio"] is False, batch
+        # 视频模型：批次级选择，空 = 跟随服务端默认（老调用方零改动）；认不出的模型立刻 400。
+        # 版本别名（happywan-pro）归一到主模型是有意为之，见 wan_api.resolve_video_model。
+        assert batch["model"] == "", batch
+        for bad_model in ("sora-video", "wan3.1"):
+            code, _, bad = call(alice, base, "/api/batches", "POST", {
+                "batch_no": "AW26-BADMODEL", "prompt_id": prompt_id, "prompt": prompt_text,
+                "resolution": "720P", "duration": 7, "model": bad_model,
+                "tags": {"top": "AW26-BADMODEL"}})
+            assert code == 400 and "视频模型" in body(bad)["error"], (code, bad)
+        # 大小写不敏感，落盘统一小写（前端/接口传 "HappyWan" 也能收）
+        code, _, hw = call(alice, base, "/api/batches", "POST", {
+            "batch_no": "AW26-HAPPYWAN", "prompt_id": prompt_id, "prompt": prompt_text,
+            "resolution": "720P", "duration": 7, "model": "HappyWan",
+            "tags": {"top": "AW26-HAPPYWAN"}})
+        assert code == 201, (code, hw)
+        hw_batch = body(hw)["batch"]
+        assert hw_batch["model"] == "happywan", hw_batch
+        code, _, _ = call(alice, base, f"/api/batches/{hw_batch['id']}", "DELETE")
+        assert code == 200, "清理用于校验模型的草稿批次"
         code, _, dup = call(alice, base, "/api/batches", "POST", {
             "batch_no": "aw26-001", "prompt_id": prompt_id, "prompt": prompt_text,
             "resolution": "720P", "duration": 7, "tags": {"top": "AW26-001"}})
@@ -551,6 +570,8 @@ def main() -> int:
         assert produced["job"]["batch_ref"] == batch_id, produced["job"]
         assert produced["job"]["duration"] == 7 and produced["job"]["duration_mode"] == "fixed", \
             produced["job"]   # 默认固定 7 秒（自适应要显式选）
+        # 不传 model 时任务落服务端默认模型（具体键，供历史/审计直接显示）
+        assert produced["job"]["model"] == "wan3.0-video", produced["job"]
         # 分类随生产快照进 job：批次后来被删，管理端仍能按分类统计这笔消耗
         assert produced["job"]["category"] == "服装换装", produced["job"]
         cost = produced["cost_estimate"]
@@ -563,6 +584,7 @@ def main() -> int:
         with urllib.request.urlopen(f"{mock_base}/stats", timeout=5) as response:
             mock_state = json.loads(response.read().decode("utf-8"))
         assert mock_state["last_body"]["parameters"]["duration"] == 7, mock_state["last_body"]["parameters"]
+        assert mock_state["last_body"]["model"] == "wan3.0-video", mock_state["last_body"]
         # 批次没勾「生成声音」→ 组包 parameters.audio 必须仍是 false（换装默认不出声）。
         assert mock_state["last_body"]["parameters"]["audio"] is False, \
             mock_state["last_body"]["parameters"]
@@ -1281,6 +1303,34 @@ def main() -> int:
         assert retried["duration_mode"] == "adaptive", retried
         app2.jobs.cancel(retried["id"])
         print("  ✓ 自适应批次：创建/锁定/生产全程带 duration_mode，5 条全发 4 秒，失败重试仍为自适应")
+
+        # 6.9 视频模型：批次级选 HappyWan → 批次 / 生产任务 / 下发请求体三处都必须是 happywan
+        # 故意选「固定 7 秒」档：HappyWan 走视频编辑，模型侧强制 duration=-1，7 秒不该被下发。
+        hw_id = make_batch("AW26-HAPPYWAN", model="happywan", upload_id=upload_id,
+                           duration=7, duration_mode="fixed")
+        hw_detail = body(call(alice, base2, f"/api/batches/{hw_id}")[2])["batch"]
+        assert hw_detail["model"] == "happywan", hw_detail
+        code, _, raw = call(alice, base2, f"/api/batches/{hw_id}/lock", "POST",
+                            {"template_ids": ready_ids[5:10], "confirmed": True})
+        assert code == 200, (code, raw)
+        with urllib.request.urlopen(f"{mock_base}/stats", timeout=5) as response:
+            hw_before = len(json.loads(response.read().decode("utf-8"))["durations"])
+        code, _, raw = call(alice, base2, f"/api/batches/{hw_id}/produce", "POST", {"count": 5})
+        assert code == 201, (code, raw)
+        hw_job = body(raw)["job"]
+        assert hw_job["model"] == "happywan", hw_job
+        wait_job(alice, base2, hw_job["id"])
+        with urllib.request.urlopen(f"{mock_base}/stats", timeout=5) as response:
+            hw_stats = json.loads(response.read().decode("utf-8"))
+        # HappyWan 的换装走「视频编辑」，模型侧强制 duration=-1（跟随参考视频），
+        # 批次上的 7 秒档对它不生效——这里锁住「不会被 7 秒覆盖」，也锁住提示语口径。
+        assert hw_stats["durations"][hw_before:hw_before + 5] == [-1] * 5, hw_stats["durations"][hw_before:]
+        assert hw_stats["last_body"]["model"] == "happywan", hw_stats["last_body"]
+        hw_inner = app2.jobs.jobs[hw_job["id"]]
+        assert hw_inner["model"] == "happywan", hw_inner
+        assert app2.jobs._build_spec(hw_inner, Path(hw_inner["out_dir"])).model == "happywan"
+        print("  ✓ 视频模型：批次选 HappyWan → 批次/任务/下发请求体全程 happywan，"
+              "编辑链路 duration=-1 跟随模板（不被批次 7 秒档覆盖）")
 
         print("OK 批次创建 → 候选 → 锁定 → 分批生产 → 历史分组 → 重启恢复 → 删除批次 全部通过")
         return 0

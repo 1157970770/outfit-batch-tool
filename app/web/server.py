@@ -30,13 +30,14 @@ from app import depurple
 from app import traffic
 from app.imggen import ImageGenError, ImageGenManager
 from app.videogen import UPLOAD_IMAGE_CAP, VideoGenError, VideoGenManager
+from app.videogen.models import MODEL_CHOICES as VIDEO_MODEL_CHOICES
 from app.media import MediaError, validate_image
 from app.mirror import start_mirror
 from app.prompts import (MAX_PROMPT_CHARS, MAX_PROMPT_TITLE, MAX_PROMPTS, Prompt,
                          PromptLibrary, PromptLibraryError, clean_prompt_fields,
                          next_prompt_id, save_library)
 from app.runtime import build_storages
-from app.wan_api import MAX_IMAGES, configure_globals, global_limits
+from app.wan_api import MAX_IMAGES, configure_globals, global_limits, resolve_video_model
 from app.web.auth import LoginLimiter, SessionSigner, make_password, verify_password
 from app.web.archive_zip import ArchiveZipError, ArchiveZipManager
 from app.web.audio_refs import AudioRefError, AudioRefStore
@@ -748,6 +749,18 @@ def make_handler(app: WebApplication):
                 cfg = app.settings.config
                 return self._json({"ok": True, "user": user,
                                    "service": {"provider": cfg.get("WAN_PROVIDER"), "model": cfg.get("WAN_MODEL"),
+                                               # 视频模型选择器：标签/说明与自由视频共用一份清单，
+                                               # 说明按「换装批量」口径改写（时长策略归批次，模型只切换请求体口径）。
+                                               "video_models": [
+                                                   {"value": key, "label": label, "hint": (
+                                                       "视频编辑固定跟随模板时长，批次的时长选项对它不生效；"
+                                                       "分辨率/配音照常生效。" if key == "happywan" else
+                                                       "换装默认模型：支持固定 7 秒与自适应两档时长。")}
+                                                   for key, label, _hint in VIDEO_MODEL_CHOICES],
+                                               # 服务端默认（server/config.json → wan.model），
+                                               # 空值时选择器落到清单第一项。
+                                               "default_video_model": (resolve_video_model(cfg.get("WAN_MODEL"))
+                                                                       or VIDEO_MODEL_CHOICES[0][0]),
                                                "dev_mode": bool(app.settings.dev_mode),
                                                "cos_enabled": appconfig.truthy(cfg.get("COS_ENABLED")),
                                                "templates_count": len(app.catalog.items),
@@ -1572,6 +1585,8 @@ def make_handler(app: WebApplication):
                                       int(data.get("duration") or 5), str(data.get("prompt") or ""),
                                       tags=data.get("tags") if isinstance(data.get("tags"), dict) else None,
                                       style_no=str(data.get("style_no") or ""),
+                                      # 视频模型：前端选择器传值；空 = 跟随服务端默认（老前端零改动）。
+                                      model=str(data.get("model") or ""),
                                       # 声音开关：默认 False（换装不出声），前端勾选后才传 true。
                                       audio=bool(data.get("audio")),
                                       audio_ref=audio_ref,

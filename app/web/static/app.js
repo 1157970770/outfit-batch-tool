@@ -256,6 +256,8 @@
     $('count-select').querySelectorAll('option').forEach(o => { if (Number(o.value) > data.service.max_items) o.disabled = true; });
     applyPrompts(state.prompts);
     applyAudioRefs(data.service.audio_refs || []);
+    // 视频模型选择器：选项来自后端（wan_api.VIDEO_MODELS），页面不写死模型名。
+    fillVideoModelSelect('model-select');
     await loadTemplates(); updateSummary(); await refreshJobs();
     clearInterval(state.timer); state.timer = setInterval(() => { if (!document.hidden) refreshJobs(); }, 3500);
   }
@@ -456,7 +458,9 @@
     $('template-wrap').classList.toggle('hidden', !selected); $('count-wrap').classList.toggle('hidden', selected);
     updateTemplatePreview(); updateSummary();
   }));
-  ['count-select','resolution','duration','opt-audio'].forEach(id => $(id).addEventListener('change', updateSummary));
+  ['count-select','resolution','duration','opt-audio','model-select'].forEach(id => $(id).addEventListener('change', updateSummary));
+  // 换模型时说明文字跟着换（HappyWan 的时长口径不同），摘要由上面的 change 同步。
+  $('model-select').addEventListener('change', () => updateVideoModelHint('model-select'));
   // 参考音源下拉：换了选择要同步按钮可用态与摘要里的「参考音源 xxx」。
   $('audio-ref-select').addEventListener('change', () => {
     if ($('audio-ref-play')) $('audio-ref-play').disabled = !$('audio-ref-select').value;
@@ -552,6 +556,34 @@
     return document.querySelector('input[name="selection"]:checked').value === 'selected'
       ? state.picked.size : Number($('count-select').value);
   }
+  function videoModels() { return (state.service && state.service.video_models) || []; }
+  function videoModelLabel(value) {
+    const key = String(value || '');
+    if (!key) return '';
+    const item = videoModels().find(model => model.value === key);
+    return item ? item.label : key;
+  }
+  // 视频模型下拉：选项与说明都来自后端 bootstrap（video_models），空值时落服务端默认。
+  function fillVideoModelSelect(id, preferred) {
+    const node = $(id);
+    if (!node) return;
+    const models = videoModels();
+    if (!models.length) { node.classList.add('hidden'); return; }
+    node.replaceChildren(...models.map(model => new Option(model.label, model.value)));
+    const fallback = (state.service && state.service.default_video_model) || models[0].value;
+    const wanted = preferred || fallback;
+    node.value = models.some(model => model.value === wanted) ? wanted : models[0].value;
+    updateVideoModelHint(id);
+  }
+  function updateVideoModelHint(id) {
+    const node = $(id);
+    if (!node) return;
+    const hint = $(id === 'model-select' ? 'model-hint' : 'batch-model-hint');
+    if (!hint) return;
+    const item = videoModels().find(model => model.value === node.value);
+    hint.textContent = item ? (item.hint || '') : '';
+  }
+
   function updateSummary() {
     const count = selectedCount(); const prompt = state.prompts.find(p => p.id === $('prompt-select').value);
     const selectedPreset = $('prompt-select').selectedOptions[0];
@@ -565,7 +597,7 @@
     const refItem = refSelect && refSelect.value
       ? state.audioRefs.find(item => item.id === refSelect.value) : null;
     const refLabel = refItem ? ` · 参考音源 ${refItem.name || '未命名'}` : '';
-    const setting = `${$('resolution').value} · ${$('duration').value === '-1' ? '跟随场景时长' : `${$('duration').value} 秒`}${withAudio ? ' · 带声音' : ''}${refLabel} · ${prompt ? prompt.title : '标准换装'}${style ? ` · 上衣 ${style}` : ''}${edited ? ' · 已微调提示词' : ''}`;
+    const setting = `${videoModelLabel($('model-select').value) ? `${videoModelLabel($('model-select').value)} · ` : ''}${$('resolution').value} · ${$('duration').value === '-1' ? '跟随场景时长' : `${$('duration').value} 秒`}${withAudio ? ' · 带声音' : ''}${refLabel} · ${prompt ? prompt.title : '标准换装'}${style ? ` · 上衣 ${style}` : ''}${edited ? ' · 已微调提示词' : ''}`;
     $('summary-detail').textContent = `${setting} · 筛选后 ${available} 个场景${available && !readyAvailable ? ' · 尚未上传云端，暂不能生成' : ''}`;
     $('submit-btn').disabled = state.submitting || !available || !readyAvailable || !count || count > available;
     // 数量是分段按钮：值改了还要把高亮同步过去，否则点了没反应（值其实变了）
@@ -673,7 +705,9 @@
       const ids = upload.uploadIds;
       const body = { upload_ids: ids, upload_id: ids[0], selection, count, template_id: pickedIds.join(','),
         tag_filters: state.tagFilters, prompt_id: $('prompt-select').value, prompt: promptBody,
-        resolution: $('resolution').value, duration: Number($('duration').value), confirmed: true,
+        resolution: $('resolution').value, duration: Number($('duration').value),
+        // 视频模型：操作人员可选（Wan 3.0 / HappyWan），随任务冻结、重试透传。
+        model: $('model-select').value, confirmed: true,
         // 生成声音（配音）：默认关，勾选后随任务下发到引擎 parameters.audio。
         audio: !!($('opt-audio') && $('opt-audio').checked),
         // 参考音源：只传 id，服务端现查 Key 并签 URL（不信任客户端给的路径）。
@@ -717,7 +751,7 @@
     state.jobs.forEach(job => {
       const card = document.createElement('article'); card.className = 'job-card'; card.addEventListener('click', () => openJob(job.id));
       const left = document.createElement('div'); const title = document.createElement('div'); title.className = 'job-title'; title.textContent = `换装视频 · ${job.template_ids?.length || job.total || 0} 条`;
-      const meta = document.createElement('div'); meta.className = 'job-meta'; meta.textContent = `${new Date(job.created_at * 1000).toLocaleString()} · ${job.resolution} · ${job.duration === -1 ? '跟随场景' : `${job.duration}秒`}${job.lane === 'small' ? ' · 快速通道' : ''}${state.user.role === 'admin' ? ` · ${job.owner}` : ''}`;
+      const meta = document.createElement('div'); meta.className = 'job-meta'; meta.textContent = `${new Date(job.created_at * 1000).toLocaleString()} · ${job.resolution}${videoModelLabel(job.model) ? ` · ${videoModelLabel(job.model)}` : ''} · ${job.duration === -1 ? '跟随场景' : `${job.duration}秒`}${job.lane === 'small' ? ' · 快速通道' : ''}${state.user.role === 'admin' ? ` · ${job.owner}` : ''}`;
       left.append(title, meta); const prog = document.createElement('div'); prog.className = 'progress'; const fill = document.createElement('span'); fill.style.width = `${job.total ? Math.min(100, job.done / job.total * 100) : 0}%`; prog.append(fill); left.append(prog);
       const actions = document.createElement('div'); actions.className = 'job-actions'; const badge = document.createElement('span'); badge.className = `status ${job.status}`; badge.textContent = statusText[job.status] || job.status; actions.append(badge);
       if (job.status === 'queued' || job.status === 'running') { const cancel = document.createElement('button'); cancel.className = 'quiet'; cancel.textContent = '取消'; cancel.addEventListener('click', async e => { e.stopPropagation(); if (confirm('取消任务？已提交给云端的任务可能仍在继续。')) { try { await api(`/api/jobs/${job.id}/cancel`, { method: 'POST', body: '{}' }); await refreshJobs(); } catch (err) { toast(err.message); } } }); actions.append(cancel); }
@@ -774,7 +808,7 @@
     const close = document.createElement('button'); close.className = 'quiet btn-sm'; close.type = 'button'; close.textContent = '关闭';
     close.addEventListener('click', () => { root.classList.add('hidden'); state.selectedJob = null; state.detailStatus = null; });
     side.append(badge, close); head.append(left, side); root.append(head);
-    const meta = document.createElement('p'); meta.className = 'job-meta'; meta.textContent = `${job.done || 0} / ${job.total || 0} 条完成 · ${job.resolution} · ${job.duration === -1 ? '跟随场景时长' : `${job.duration} 秒`}${job.lane === 'small' ? ' · 快速通道' : ''}`; root.append(meta);
+    const meta = document.createElement('p'); meta.className = 'job-meta'; meta.textContent = `${job.done || 0} / ${job.total || 0} 条完成 · ${job.resolution}${videoModelLabel(job.model) ? ` · ${videoModelLabel(job.model)}` : ''} · ${job.duration === -1 ? '跟随场景时长' : `${job.duration} 秒`}${job.lane === 'small' ? ' · 快速通道' : ''}`; root.append(meta);
     // 点的是这一条：面板顶部就写清定位到哪一条，避免「标题还是同一个任务」造成的误会。
     if (focusTid || focusRid) {
       const hint = document.createElement('p');
@@ -933,7 +967,7 @@
       meta.className = 'job-meta';
       const when = job.created_at ? new Date(job.created_at * 1000).toLocaleString() : '';
       const dur = job.duration === -1 ? '跟随场景' : `${job.duration} 秒`;
-      meta.textContent = [when, job.resolution, dur, tagSummaryText(job.tags, job.style_no),
+      meta.textContent = [when, job.resolution, videoModelLabel(job.model), dur, tagSummaryText(job.tags, job.style_no),
         state.user && state.user.role === 'admin' ? job.owner : ''].filter(Boolean).join(' · ');
       left.append(title, meta);
       const actions = document.createElement('div');
@@ -1078,6 +1112,9 @@
     };
     setSelect('resolution', c.resolution);
     setSelect('duration', c.duration);
+    // 重跑沿用原任务的模型；原任务没有（老任务）就落服务端默认。
+    setSelect('model-select', c.model);
+    updateVideoModelHint('model-select');
 
     updateTemplatePreview();
     updateSummary();
@@ -1492,7 +1529,9 @@
     // 管理页保存提示词后，小批量/大批量两处下拉都要立刻同步
     refreshPrompts, applyPrompts,
     // 大批量页复用同一套 10 槽位组件与并发上传
-    imageSlots: window.ImageSlots };
+    imageSlots: window.ImageSlots,
+    // 视频模型下拉：小批量/大批量共用同一份清单与说明（批量页还要据此冻结表单）
+    videoModels, videoModelLabel, fillVideoModelSelect, updateVideoModelHint };
   // Esc：先关任务详情，再关账户明细，符合"从最上层开始退"的直觉。
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;

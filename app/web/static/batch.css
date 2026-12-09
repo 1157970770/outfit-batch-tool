@@ -29,6 +29,8 @@
 #batch-view .step-title{margin-bottom:10px}
 .batch-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .batch-form-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+/* 视频模型说明跨整行，跟在上面的三列网格下面是独立一行灰字 */
+.batch-model-hint{grid-column:1 / -1;margin:0;font-size:11.5px;line-height:1.45}
 .batch-drop{min-height:190px;margin-top:2px}
 .batch-drop.is-frozen{cursor:default;border-style:solid;background:color-mix(in srgb,var(--bg) 60%,white)}
 .batch-drop.is-frozen strong,.batch-drop.is-frozen small{opacity:.75}

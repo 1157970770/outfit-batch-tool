@@ -67,6 +67,29 @@ uploads 目录后续被删也不影响复现。
 `_dashscope_wire_body()`）。`validate_task()` 按模型做二次校验；`WanClient.build_body()` 用
 `cfg.model`，自由视频每条任务按 `record["model"]` 临时构造 client（`manager._make_client`）。
 
+### 2.6 小批量 / 大批量也放开模型选择
+
+小批量（试跑）与大批量（建批次）页面各有一个「视频模型」下拉，选项与说明来自同一份
+`GET /api/bootstrap` → `service.video_models[]`（`app/videogen/models.py::MODEL_CHOICES`），
+页面不写死模型名；`service.default_video_model` 是当前服务端默认（`resolve(config.wan.model)`）。
+
+| 页面 | 参数落点 | 冻结粒度 | 说明 |
+| --- | --- | --- | --- |
+| 小批量 | `POST /api/jobs` 的 `model` | 单任务 | 提交时把所选模型**解析成具体键**存进 `jobs/<id>.json` 的 `model`（不存空），历史/详情/重跑都显示与沿用；重跑老任务（无 `model`）按服务端默认 |
+| 大批量 | `POST /api/batches` 的 `model` | 批次 | 与画质/时长/定妆图同级冻结，建好不可改（换模型只能新建批次）；每轮生产原样写进 job，`runs[]` 留快照 |
+
+口径：
+
+- **不传 = 跟随默认**。空字符串/缺省都回落到 `config.json → wan.model`，老调用方与老数据零迁移。
+- **认不出立刻 400**，绝不静默回落成另一个模型（请求体与计费口径完全不同）；版本别名
+  （如 `happywan-pro`）按 `resolve_video_model()` 归到主模型。
+- HappyWan 在换装批量里 `mode` 恒为 `edit`（模板视频就是参考视频），因此命中「编辑固定
+  `duration=-1`」的硬约束：**输出时长跟随模板**，批次上的「固定 7 秒 / 自适应」对它不生效
+  （引擎 `_run_one` 把 `request_duration` 钉成 `-1`，预期时长改用模板时长，避免把正常成片
+  误判成「时长不符」）；wan3.0 仍按批次口径。页面提示已写明，计费按实际模板长度算。
+- 音色/配音、画质、在飞名额、计费口径与原来一致；模型只影响请求体字段（`model` 与
+  `parameters.reference_task_type` 等）。
+
 ## 3. 参数口径（`app/videogen/models.py`）
 
 | 字段 | 取值 | 备注 |

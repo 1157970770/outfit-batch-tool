@@ -6,6 +6,8 @@
  * - 输出时长：`duration` 就是输出秒数，固定档恒传 7；新加的「自适应」由 `duration_mode`
  *   表达，引擎按模板逐条解析（≥7s 按 7s、4–7s 跟随模板、<4s 按 4s）。
  *   后端 web 层与 wan_api 统一为 `duration_ok()`（-1 或 2–30），7 合法且是默认值。
+ * - 视频模型：批次级冻结（wan3.0-video / happywan），建批次时选定、随批次与每轮生产快照落盘；
+ *   选项与说明来自 bootstrap.video_models（文案由后端给，页面不写死模型名）。
  * - 本页不展示任何金额/费用信息；花费统一在「管理 → 账户用量」里按账户核算。
  *   生产按钮的档位仍由后端 cost_estimate.options[i].count 决定（配置改了上限也能跟上），
  *   只是不再读取 amount。
@@ -556,7 +558,7 @@
 
   /* ---------- 步骤 A：建批次 ---------- */
   function setFormFrozen(frozen) {
-    ['batch-no', 'batch-title', 'batch-image-file', 'batch-prompt-select', 'batch-prompt-body', 'batch-resolution', 'batch-duration', 'batch-category'].forEach((id) => {
+    ['batch-no', 'batch-title', 'batch-image-file', 'batch-prompt-select', 'batch-prompt-body', 'batch-resolution', 'batch-model', 'batch-duration', 'batch-category'].forEach((id) => {
       const node = $(id);
       if (node) node.disabled = frozen;
     });
@@ -565,8 +567,8 @@
     $('batch-create-btn').disabled = frozen;
     $('batch-image-slots').classList.toggle('is-frozen', frozen);
     $('batch-a-hint').textContent = frozen
-      ? '批次级设置已冻结：任务分类、画质、时长、定妆图建立后不可改；细节图可在步骤 3 追加，提示词在步骤 4「分批生产」里可改（只影响之后的生产）。'
-      : '任务分类、画质、时长、定妆图在批次级冻结；提示词建好后仍可在分批生产阶段修改。';
+      ? '批次级设置已冻结：任务分类、画质、时长、视频模型、定妆图建立后不可改；细节图可在步骤 3 追加，提示词在步骤 4「分批生产」里可改（只影响之后的生产）。'
+      : '任务分类、画质、时长、视频模型、定妆图在批次级冻结；提示词建好后仍可在分批生产阶段修改。';
   }
   // 已有批次：折叠冻结的建批次表单（省下一整屏）；新建批次时必须是展开的。
   function setBatchFormOpen(open) {
@@ -594,6 +596,8 @@
     App.fillTagSlots('batch-tags', legacy || {});
     $('batch-title').value = txt(batch.title);
     if (txt(batch.resolution)) $('batch-resolution').value = txt(batch.resolution);
+    // 视频模型：老批次没有该字段 → 落服务端默认；选项来自 bootstrap（不写死模型名）。
+    App.fillVideoModelSelect('batch-model', txt(batch.model));
     // 输出时长：老批次没有 duration_mode，一律回落到「固定」（按 duration 显示）。
     $('batch-duration').value = DURATION_MODE_OF(batch);
     // 生成声音：老批次没有该字段，按「关」显示（与改动前的换装不出声一致）。
@@ -620,6 +624,7 @@
       App.tagSummaryText(batch.tags, txt(batch.style_no)) || '',
       txt(batch.title) || '',
       txt(batch.resolution) || '—',
+      App.videoModelLabel(batch.model) || '',
       durationText,
       batch.audio ? '带声音' : '',
       slotCount ? `图片 ${slotCount} 张` : '未绑定定妆图',
@@ -639,6 +644,8 @@
     $('batch-prompt-body').value = '';
     // 新建批次默认「自适应」：短模板跟随、长模板封顶 7 秒，仍可在下拉里改回固定 7 秒。
     $('batch-duration').value = 'adaptive';
+    // 视频模型默认跟随服务端（bootstrap.default_video_model），换批次时复位。
+    App.fillVideoModelSelect('batch-model');
     // 生成声音默认关：新建批次时显式复位，避免沿用上一条记录的勾选状态。
     if ($('batch-audio')) $('batch-audio').checked = false;
     Slots.resetSlots(b.slots);
@@ -698,7 +705,7 @@
       }
       const ids = upload.uploadIds;
       btn.textContent = '正在创建批次…';
-      const payload = { batch_no: batchNo, category, title, tags, prompt_id: promptId, prompt: promptBody, resolution, duration: BATCH_DURATION_PARAM, duration_mode: $('batch-duration').value || 'adaptive', audio: !!($('batch-audio') && $('batch-audio').checked), upload_ids: ids, upload_id: ids[0] };
+      const payload = { batch_no: batchNo, category, title, tags, prompt_id: promptId, prompt: promptBody, resolution, model: $('batch-model').value, duration: BATCH_DURATION_PARAM, duration_mode: $('batch-duration').value || 'adaptive', audio: !!($('batch-audio') && $('batch-audio').checked), upload_ids: ids, upload_id: ids[0] };
       const data = await api('/api/batches', { method: 'POST', body: JSON.stringify(payload) });
       if (!data.batch || !data.batch.id) throw new Error('服务端没有返回批次信息，请刷新后重试。');
       Slots.resetSlots(b.slots);          // 上传用的 object URL 用完即释放
@@ -1720,6 +1727,7 @@
       ['状态', BATCH_STATE_TEXT[txt(batch.state)] || txt(batch.state) || '—'],
       // 固定档恒为 duration=7；「自适应」由 duration_mode 表达；-1 只可能来自接口直建的老批次。
       ['画质 / 时长', `${txt(batch.resolution) || '—'} · ${durationText}${batch.audio ? ' · 带声音' : ''}`],
+      ['视频模型', App.videoModelLabel(batch.model) || '服务端默认'],
       ['清单', `${total} 条`],
       ['进度', `已结束 ${done + failed} / ${total}（成功 ${done} · 失败 ${failed}）`],
       ['锁定时间', fmtTime(batch.locked_at)],
@@ -3488,6 +3496,8 @@
       else await loadBatches();
     });
     $('batch-create-btn').addEventListener('click', createBatch);
+    // 视频模型说明跟随选择变化（HappyWan 的时长口径不同，提醒在批次级冻结前看到）
+    $('batch-model').addEventListener('change', () => App.updateVideoModelHint('batch-model'));
     $('batch-a-toggle').addEventListener('click', () => setBatchFormOpen(!b.formOpen));
     $('batch-exit-btn').addEventListener('click', exitBatch);
     // 锁定/关闭态的「退出批次」：步骤 3 / 4 卡片头各一个，同一个处理函数

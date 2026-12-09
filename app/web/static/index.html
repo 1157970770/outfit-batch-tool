@@ -140,6 +140,12 @@
               </div>
             </div>
 
+            <div class="field">
+              <span>视频模型</span>
+              <select id="model-select"></select>
+              <small id="model-hint" class="muted"></small>
+            </div>
+
             <div class="field-row">
               <label class="field">画质<select id="resolution"><option value="480P" selected>480P 标准</option><option value="720P">720P 高清</option></select></label>
               <label class="field">时长<select id="duration"><option value="5" selected>5 秒</option><option value="-1">跟随场景</option></select></label>
@@ -196,7 +202,7 @@
           <article class="card batch-panel" id="batch-step-a">
             <div class="step-title">
               <span class="step">1</span>
-              <div><h2>建批次</h2><p id="batch-a-hint">提示词、画质、时长在批次级冻结；建好后要改只能新建批次。</p><p id="batch-a-summary" class="batch-a-summary muted hidden"></p></div>
+              <div><h2>建批次</h2><p id="batch-a-hint">提示词、画质、时长、视频模型在批次级冻结；建好后要改只能新建批次。</p><p id="batch-a-summary" class="batch-a-summary muted hidden"></p></div>
               <div class="batch-a-actions">
                 <!-- 退出当前批次计划：只在草稿态出现，退回批次列表、不删数据（草稿还在，下次点「继续筛选」接着做） -->
                 <button id="batch-exit-btn" class="quiet batch-exit hidden" type="button" title="回到批次列表；草稿会保留，下次点「继续筛选」还能接着筛">退出当前批次计划</button>
@@ -226,7 +232,11 @@
               <div class="batch-form-grid batch-form-grid-3">
                 <label class="field">提示词模板<select id="batch-prompt-select"></select></label>
                 <label class="field">画质<select id="batch-resolution"><option value="480P" selected>标准 480P</option><option value="720P">高清 720P</option></select></label>
+                <label class="field">视频模型<select id="batch-model"></select></label>
+              </div>
+              <div class="batch-form-grid">
                 <label class="field">输出时长<select id="batch-duration" title="自适应：模板 ≥7 秒按 7 秒出、4–7 秒跟随模板、短于 4 秒按 4 秒出"><option value="adaptive" selected>自适应（≤7 秒，短模板跟随）</option><option value="fixed">7 秒（固定）</option></select></label>
+                <small id="batch-model-hint" class="muted batch-model-hint"></small>
               </div>
               <label class="batch-toggle"><input id="batch-audio" type="checkbox"><span>生成声音（配音，默认关；建批次时冻结，开关同价）</span></label>
               <label class="field prompt-editor-label">批次提示词（整批共用，可按需要微调）<textarea id="batch-prompt-body" rows="6" maxlength="4000" spellcheck="false"></textarea></label>
