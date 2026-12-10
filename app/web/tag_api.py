@@ -152,6 +152,7 @@ def snapshot(app, rev=None) -> dict:
     if store is None:
         return {"ok": True, "enabled": False, "source": getattr(app.settings, "tag_source", "none"),
                 "revision": 0, "videos": [], "categories": [],
+                "personas": [], "default_persona": "A", "persona_counts": {},
                 "library": {"version": 2, "tags": [], "categories": {}, "usage": {}},
                 "stats": {}, "audit": [], "manifest": {},
                 "error": getattr(app.settings, "tag_store_error", "")}
@@ -176,6 +177,9 @@ def snapshot(app, rev=None) -> dict:
         "updated_at": store.updated_at,
         "updated_by": store.updated_by,
         "categories": list(getattr(app.catalog, "tag_categories", []) or []),
+        "personas": store.personas(),
+        "default_persona": store.default_persona,
+        "persona_counts": store.persona_counts(),
         "library": {**store.library(), "usage": store.usage()},
         "videos": app.catalog.public_tags(),
         "stats": _stats(app, store),
@@ -235,6 +239,81 @@ def set_rating(app, data: dict, user: dict) -> dict:
         result = store.set_rating(data.get("ids"), data.get("rating"),
                                   user=str(user.get("username") or ""),
                                   revision=_revision_of(data, "打分"))
+    except StoreError as exc:
+        raise _wrap(exc) from None
+    return _after_write(app, store, result)
+
+
+# ---- 人物库（A/B/C…）：只有管理员能写，权限在路由层把 ------------------------
+
+
+def _persona_payload(store, result: dict) -> dict:
+    """人物写接口的公共回包：前端据此重画切换器与徽标，不必整页刷新。"""
+    payload = {"ok": True, "changed": int(result.get("changed") or 0),
+               "revision": int(result.get("revision") or store.revision),
+               "personas": store.personas(),
+               "default_persona": store.default_persona,
+               "persona_counts": store.persona_counts()}
+    if result.get("skipped"):
+        payload["skipped"] = list(result.get("skipped") or [])
+    return payload
+
+
+def persona_create(app, data: dict, user: dict) -> dict:
+    store = _store(app)
+    try:
+        result = store.persona_create(str(data.get("name") or ""),
+                                      user=str(user.get("username") or ""),
+                                      revision=_revision_of(data, "新建人物"))
+    except StoreError as exc:
+        raise _wrap(exc) from None
+    return _persona_payload(store, result)
+
+
+def persona_update(app, data: dict, user: dict) -> dict:
+    """改名 / 停用 / 重新启用；ID 固定，改名只动显示名，历史快照仍指得回人。"""
+    store = _store(app)
+    pid = str(data.get("id") or "").strip()
+    if not pid:
+        raise ApiError("缺少人物 ID", 400)
+    kwargs = {}
+    if "name" in data:
+        kwargs["name"] = str(data.get("name") or "")
+    if "active" in data:
+        kwargs["active"] = bool(data.get("active"))
+    if not kwargs:
+        raise ApiError("没有要修改的内容", 400)
+    try:
+        result = store.persona_update(pid, user=str(user.get("username") or ""),
+                                      revision=_revision_of(data, "修改人物"), **kwargs)
+    except StoreError as exc:
+        raise _wrap(exc) from None
+    return _persona_payload(store, result)
+
+
+def persona_reorder(app, data: dict, user: dict) -> dict:
+    store = _store(app)
+    ids = data.get("ids")
+    if not isinstance(ids, list) or not ids:
+        raise ApiError("请给出人物顺序（ids 数组）", 400)
+    try:
+        result = store.persona_reorder(ids, user=str(user.get("username") or ""),
+                                       revision=_revision_of(data, "调整人物顺序"))
+    except StoreError as exc:
+        raise _wrap(exc) from None
+    return _persona_payload(store, result)
+
+
+def set_persona(app, data: dict, user: dict) -> dict:
+    """批量把视频挪到另一个库；视频编号不变（编号是全局的，只换归属与显示前缀）。"""
+    store = _store(app)
+    persona = str(data.get("persona") or "").strip()
+    if not persona:
+        raise ApiError("请选择目标人物库", 400)
+    try:
+        result = store.set_video_persona(data.get("ids"), persona,
+                                         user=str(user.get("username") or ""),
+                                         revision=_revision_of(data, "改人物库"))
     except StoreError as exc:
         raise _wrap(exc) from None
     return _after_write(app, store, result)
@@ -360,10 +439,12 @@ def _tagset(labels: list[str], categories: dict, template_id: str) -> list[dict]
 
 
 def upload_video(app, temp_path: str | Path, filename: str, tags, user: dict,
-                 auto_number: bool = False) -> dict:
+                 auto_number: bool = False, persona: str | None = None) -> dict:
     """一次一条：校验 → 传 COS → 登记真源 → 写 overlay → 重建候选集。
 
     文件先传成功才写清单；清单写失败会把刚传的对象删掉，避免桶里留孤儿。
+    persona 缺省写进 project.default_persona；非 A 库会被真源强制改名成
+    「B-0001.mp4」这种带人物前缀的名字（auto_number 对它不起作用）。
     """
     store = _store(app)
     labels = [str(value).strip() for value in (tags or []) if str(value).strip()]
@@ -408,6 +489,7 @@ def upload_video(app, temp_path: str | Path, filename: str, tags, user: dict,
                                  size_bytes=src.stat().st_size, duration=duration,
                                  fingerprint=fingerprint, uploaded=True,
                                  source_dir="网页上传", auto_number=bool(auto_number),
+                                 persona=persona, original_name=str(filename),
                                  user=str(user.get("username") or ""))
     except StoreError as exc:
         try:
@@ -429,6 +511,7 @@ def upload_video(app, temp_path: str | Path, filename: str, tags, user: dict,
             "relative_path": str(row.get("name") or filename),
             "size_mb": size_mb, "fingerprint": fingerprint, "duration": duration,
             "key": key, "url": "", "source": "web-upload",
+            "persona": str(row.get("persona") or "A"),
         })
     except Exception as exc:  # noqa: BLE001 - 清单已写入，索引失败只提示
         payload = _after_write(app, store, result)

@@ -151,6 +151,44 @@ class PromptAdminError(Exception):
         self.status = status
 
 
+def _persona_state(app) -> dict:
+    """人物库切换器的服务端口径。
+
+    - personas：启用 + 停用都下发，前端置灰停用项（管理员要能看到并恢复）；
+    - persona_counts：**候选集**口径（candidates/ready），跟 /api/templates 的 items 对齐；
+    - 真源没接（store 不可用）时回落成「只有 A 的旧行为」，前端不必特判。
+    """
+    store = getattr(app, "tag_store", None)
+    try:
+        counts = app.catalog.counts_by_persona()
+    except Exception:  # noqa: BLE001 - 索引没建好时也别让 bootstrap 500
+        counts = {}
+    if store is None:
+        personas = [{"id": "A", "name": "秦磊", "order": 1, "active": True}]
+        default = "A"
+    else:
+        personas = store.personas()
+        default = store.default_persona
+    for persona in personas:
+        bucket = counts.setdefault(str(persona["id"]), {"candidates": 0, "ready": 0})
+        persona["candidates"] = int(bucket.get("candidates") or 0)
+        persona["ready"] = int(bucket.get("ready") or 0)
+    return {"personas": personas, "default_persona": default,
+            "persona_counts": counts, "persona_enabled": store is not None}
+
+
+def _persona_id(value) -> str:
+    """请求里的人物 ID：只接受单个大写字母（A/B/…），空 = 跟随默认库。"""
+    text = str(value or "").strip().upper()
+    return text if len(text) == 1 and "A" <= text <= "Z" else ""
+
+
+def _default_persona(app) -> str:
+    """没带人物时落到真源里的默认库（老前端 / 老脚本零改动，默认 A）。"""
+    store = getattr(app, "store", None)
+    return str(getattr(store, "default_persona", "") or "A")
+
+
 class WebApplication:
     def __init__(self, settings: WebSettings):
         self.settings = settings
@@ -764,6 +802,7 @@ def make_handler(app: WebApplication):
                                                "dev_mode": bool(app.settings.dev_mode),
                                                "cos_enabled": appconfig.truthy(cfg.get("COS_ENABLED")),
                                                "templates_count": len(app.catalog.items),
+                                               **_persona_state(app),
                                                "templates_error": app.settings.templates_error,
                                                "max_items": app.settings.max_items,
                                                "small_lane_items": app.settings.small_lane_items,
@@ -796,9 +835,14 @@ def make_handler(app: WebApplication):
                 app.retry_manifest_async()
                 if app.settings.templates_error:
                     return self._error("视频场景暂不可用，请联系管理员。", 503)
-                return self._json({"ok": True, "items": app.catalog.public(),
+                query = urllib.parse.parse_qs(parsed.query)
+                # persona 只做「看哪个库」的过滤；真正不许混库的闸门在提交任务/批次时。
+                persona = _persona_id(query.get("persona", [""])[0]) or _default_persona(app)
+                return self._json({"ok": True, "items": app.catalog.public(persona=persona),
+                                   "persona": persona,
                                    "categories": app.catalog.tag_categories,
                                    "tag_values": app.catalog.tag_values,
+                                   **_persona_state(app),
                                    "tag_filter_enabled": any(app.catalog.tag_values.values())})
             if path.startswith("/api/templates/") and path.endswith("/preview"):
                 if not self._user():
@@ -1198,12 +1242,29 @@ def make_handler(app: WebApplication):
                         return self._batch_rerun(parts[2], data, user)
                     if action == "recheck":
                         return self._batch_recheck(parts[2], user)
+            if path == "/api/personas" or path.startswith("/api/personas/"):
+                # 人物库是全局配置（所有人共用一套库），只有管理员能建/改名/排序/停用；
+                # 普通用户只读（bootstrap / snapshot 都会下发 personas）。
+                if user.get("role") != "admin":
+                    return self._error("人物库管理需要管理员权限。", 403)
+                from app.web import tag_api
+                if path == "/api/personas":
+                    return self._tags(lambda: tag_api.persona_create(app, data, user), 201)
+                if path == "/api/personas/order":
+                    return self._tags(lambda: tag_api.persona_reorder(app, data, user))
+                persona_id = _persona_id(urllib.parse.unquote(path.strip("/").split("/")[-1]))
+                if not persona_id:
+                    return self._error("人物 ID 无效。", 400)
+                payload = {**data, "id": persona_id}
+                return self._tags(lambda: tag_api.persona_update(app, payload, user))
             if path == "/api/tags" or path.startswith("/api/tags/"):
                 from app.web import tag_api
                 parts = path.strip("/").split("/")
                 action = parts[-1] if len(parts) >= 3 else ""
+                if action == "set_persona" and user.get("role") != "admin":
+                    return self._error("调整视频所属人物库需要管理员权限。", 403)
                 handler = {"tags": tag_api.set_tags, "deprecate": tag_api.deprecate,
-                           "rating": tag_api.set_rating,
+                           "rating": tag_api.set_rating, "set_persona": tag_api.set_persona,
                            "library": tag_api.library, "impact": tag_api.impact,
                            "versions": tag_api.create_version,
                            "restore": tag_api.restore_version}.get(action)
@@ -1390,6 +1451,8 @@ def make_handler(app: WebApplication):
                 return reject("标签参数无效。", 400)
 
             auto_number = str(self.headers.get("X-Auto-Number", "") or "").strip() == "1"
+            # 传进哪个库：请求头 X-Persona（A/B/…），空 = 真源里的默认库。
+            persona = _persona_id(self.headers.get("X-Persona", ""))
             folder = app.settings.data_dir / "uploads" / "tpl"
             folder.mkdir(parents=True, exist_ok=True)
             temp = folder / f"{uuid.uuid4().hex}{suffix}"
@@ -1404,7 +1467,8 @@ def make_handler(app: WebApplication):
                         remaining -= len(chunk)
                 return self._tags(
                     lambda: tag_api.upload_video(app, temp, filename, tags, user,
-                                                 auto_number=auto_number), 201)
+                                                 auto_number=auto_number,
+                                                 persona=persona or None), 201)
             except (ConnectionError, OSError) as exc:
                 return reject(f"接收文件失败：{exc}", 400)
             finally:
@@ -1549,17 +1613,38 @@ def make_handler(app: WebApplication):
                               "path": str(meta.get("path") or "")})
             return slots, None
 
+        def _persona_problem(self, raw):
+            """校验请求里的人物库：不存在/已停用返回 (message, status)，正常返回 None。
+
+            空值不校验（老前端/老脚本零改动，按 A 库走）。
+            """
+            persona = _persona_id(raw)
+            if not persona:
+                return None
+            state = _persona_state(app)
+            picked = next((p for p in state["personas"] if p["id"] == persona), None)
+            if picked is None:
+                return (f"人物库 {persona} 不存在，请刷新页面后重选。", 404)
+            if not picked.get("active"):
+                return (f"人物库「{picked.get('name') or persona}」已停用，不能新建任务或批次。", 409)
+            return None
+
         def _create_job(self, data, user):
             slots, error = self._resolve_image_slots(data, user)
             if slots is None:
                 return error
             if app.settings.templates_error:
                 return self._error("视频场景暂不可用，请联系管理员。", 503)
+            problem = self._persona_problem(data.get("persona"))
+            if problem:
+                return self._error(*problem)
             try:
                 mode = str(data.get("selection") or "random")
                 count = int(data.get("count") or 1)
+                persona = _persona_id(data.get("persona")) or _default_persona(app)
                 templates = app.catalog.choose(mode, count, str(data.get("template_id") or ""),
-                                               app.settings.max_items, data.get("tag_filters"))
+                                               app.settings.max_items, data.get("tag_filters"),
+                                               persona=persona)
                 pending = [str(t.get("id")) for t in templates if not (t.get("url") or t.get("key"))]
                 if pending:
                     raise TemplateError(
@@ -1587,6 +1672,8 @@ def make_handler(app: WebApplication):
                                       style_no=str(data.get("style_no") or ""),
                                       # 视频模型：前端选择器传值；空 = 跟随服务端默认（老前端零改动）。
                                       model=str(data.get("model") or ""),
+                                      # 人物库：随任务落盘，混库在 choose/pick_by_ids 已拦。
+                                      persona=persona,
                                       # 声音开关：默认 False（换装不出声），前端勾选后才传 true。
                                       audio=bool(data.get("audio")),
                                       audio_ref=audio_ref,
@@ -1907,6 +1994,12 @@ def make_handler(app: WebApplication):
 
         # ---------------------------------------------------------- 批次
         def _batch_create(self, data, user):
+            problem = self._persona_problem(data.get("persona"))
+            if problem:
+                return self._error(*problem)
+            if not _persona_id(data.get("persona")):
+                # 老前端不传 persona：落到默认库，别让一个批次混两个人
+                data = {**data, "persona": _default_persona(app)}
             try:
                 batch = app.batches.create(user, data)
             except BatchError as exc:

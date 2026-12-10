@@ -354,6 +354,7 @@ class TemplateCatalog:
                 "relative_path": str(video.get("relative_path") or "").replace("\\", "/"),
                 "tags": tags,
                 "tag_categories": {tag: categories[tag] for tag in tags},
+                "persona": str(video.get("persona") or "A"),
                 "upload_state": _store_upload_state(video, tags),
                 "duration": _as_float(video.get("duration")),
                 "size_mb": size,
@@ -433,6 +434,7 @@ class TemplateCatalog:
                 "relative_path": str(item.get("relative_path") or ""),
                 "tags": list(item.get("tags", [])),
                 "tag_categories": dict(item.get("tag_categories", {})),
+                "persona": str(item.get("persona") or "A"),
                 "deprecated": bool(item.get("deprecated")),
                 "deprecated_at": item.get("deprecated_at"),
                 "deprecated_by": str(item.get("deprecated_by") or ""),
@@ -456,15 +458,18 @@ class TemplateCatalog:
         return rows + untagged + retired
 
     # ------------------------------------------------------------------ 查询
-    def public(self) -> list[dict]:
+    def public(self, persona: str | None = None) -> list[dict]:
         return [{"id": str(t.get("id", "")), "name": str(t.get("name") or f"场景 {t.get('id', '')}"),
                  "shot": str(t.get("shot") or ""), "duration": t.get("duration"),
                  "size_mb": t.get("size_mb"), "tags": list(t.get("tags", [])),
                  "tag_categories": dict(t.get("tag_categories", {})),
+                 "persona": str(t.get("persona") or "A"),
                  "ready": bool(t.get("url") or t.get("key")),
                  "upload_state": str(t.get("upload_state") or ""),
                  # 上传时间（epoch 秒，0 = 历史导入没记录）：挑选网格默认按它倒序，新上传的排最前
-                 "uploaded_at": float(t.get("uploaded_at") or 0)} for t in self.items]
+                 "uploaded_at": float(t.get("uploaded_at") or 0)}
+                for t in self.items
+                if not persona or str(t.get("persona") or "A") == persona]
 
     def _normalize_tag_selection(self, raw: dict | None, *, what: str) -> dict[str, set[str]]:
         """把 {分类: [标签]} 校验成 {分类: set(标签)}，空分类忽略。
@@ -501,20 +506,24 @@ class TemplateCatalog:
         return True
 
     def filter_items(self, tag_filters: dict | None = None,
-                     tag_excludes: dict | None = None) -> list[dict]:
-        """按标签筛选候选。
+                     tag_excludes: dict | None = None,
+                     persona: str | None = None) -> list[dict]:
+        """按人物库 + 标签筛选候选。
 
+        - persona：只保留该人物库的候选（None/空 = 不按人物过滤，管理端用）；
         - tag_filters：同类 OR、跨类 AND（原有语义）；
         - tag_excludes：黑名单。模板只要命中**任一**排除标签就剔除，不再分大类；
           同一标签同时出现在包含与排除里时，排除优先（黑名单永远赢）。
         """
         include = self._normalize_tag_selection(tag_filters, what="筛选")
         exclude = self._normalize_tag_selection(tag_excludes, what="排除")
-        if not include and not exclude:
+        if not include and not exclude and not persona:
             return list(self.items)
         excluded_tags = set().union(*exclude.values()) if exclude else set()
         result = []
         for item in self.items:
+            if persona and str(item.get("persona") or "A") != persona:
+                continue
             if excluded_tags and set(item.get("tags") or []) & excluded_tags:
                 continue
             if include and not self._matches_include(item, include):
@@ -522,9 +531,20 @@ class TemplateCatalog:
             result.append(item)
         return result
 
+    def counts_by_persona(self) -> dict[str, dict]:
+        """每个库的候选数与云端就绪数（切换器徽标 / 空库提示用）。"""
+        counts: dict[str, dict] = {}
+        for item in self.items:
+            pid = str(item.get("persona") or "A")
+            bucket = counts.setdefault(pid, {"candidates": 0, "ready": 0})
+            bucket["candidates"] += 1
+            if item.get("url") or item.get("key"):
+                bucket["ready"] += 1
+        return counts
+
     def choose(self, mode: str, count: int = 1, template_id: str = "", max_items: int = 20,
-               tag_filters: dict | None = None) -> list[dict]:
-        candidates = self.filter_items(tag_filters)
+               tag_filters: dict | None = None, persona: str | None = None) -> list[dict]:
+        candidates = self.filter_items(tag_filters, persona=persona)
         if not candidates:
             raise TemplateError("当前标签筛选没有匹配的视频场景")
         mode = (mode or "random").lower()
@@ -560,10 +580,11 @@ class TemplateCatalog:
         return [dict(item) for item in selected]
 
     def pick_by_ids(self, ids: list[str], *, require_ready: bool = True,
-                    max_items: int | None = None) -> list[dict]:
+                    max_items: int | None = None, persona: str | None = None) -> list[dict]:
         """按 ID 列表取模板（保持入参顺序、自动去重），供批次锁定清单使用。
 
-        校验口径与 `choose` 一致：ID 必须存在、默认必须已上传云端（有 url 或 key）。
+        校验口径与 `choose` 一致：ID 必须存在、默认必须已上传云端（有 url 或 key）；
+        传了 persona 时，混入别的库的 ID 直接报错（一个批次只允许一个库）。
         `require_ready=False` 时只保证 ID 存在，让调用方自己处理「模板已下架」。
         """
         if not isinstance(ids, (list, tuple)) or not ids:
@@ -581,6 +602,8 @@ class TemplateCatalog:
             item = self.by_id.get(template_id)
             if not item:
                 raise TemplateError(f"模板 {template_id} 不在当前视频场景清单里")
+            if persona and str(item.get("persona") or "A") != persona:
+                raise TemplateError(f"模板 {template_id} 属于其他人物库，不能混在同一批里")
             if require_ready and not (item.get("url") or item.get("key")):
                 pending.append(template_id)
             chosen.append(dict(item))

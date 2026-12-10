@@ -261,6 +261,10 @@ class BatchManager:
                 batch["category"] = ""
             # 草稿生产清单：老批次没有这个字段，按空清单处理；锁定/关闭后不再保留。
             batch["draft_selection"] = self._clean_selection(batch.get("draft_selection"))
+            # 人物库：老批次（人物功能上线前）全部是 A 库，补成 A；空串只可能来自更老的手改数据，
+            # 也按 A 处理，否则候选会把 B/C 库的视频混进来。
+            if not isinstance(batch.get("persona"), str) or not batch.get("persona"):
+                batch["persona"] = "A"
             if batch.get("state") != "draft":
                 batch["draft_selection"] = []
             if not isinstance(batch.get("items"), list):
@@ -696,6 +700,7 @@ class BatchManager:
                 "id", "batch_no", "title", "owner", "state", "image_upload_id", "image_name",
                 "category",
                 "prompt_id", "prompt", "resolution", "duration", "duration_mode", "model", "audio",
+                "persona",
                 "tag_filters", "tag_excludes",
                 "style_no", "tags",
                 "total_items", "done", "failed", "pending", "producing", "active_job_id",
@@ -813,6 +818,11 @@ class BatchManager:
             model = resolve_video_model(model) or ""
             if not model:
                 raise BatchError("视频模型只能是：" + " / ".join(VIDEO_MODELS) + "。")
+        # 人物库：建批次时选定并冻结（A/B/…）。空 = 老路径（历史批次/老调用按 A 处理）；
+        # 「一批只允许一个人」由 pick_by_ids(persona=…) 在锁定与加清单时兜底。
+        persona = str(data.get("persona") or "").strip().upper()
+        if persona and (len(persona) != 1 or not "A" <= persona <= "Z"):
+            raise BatchError("人物库只能是 A–Z 的单字母编号。")
         # 生成声音（配音）：批次级冻结（建好不可改），默认关；生产时原样写进 job。
         audio = _as_flag(data.get("audio"))
         # 多图：upload_ids 有序（槽位 1 = 定妆图）；缺省时回退老的单个 upload_id。
@@ -864,6 +874,8 @@ class BatchManager:
                 "resolution": resolution, "duration": duration, "duration_mode": duration_mode,
                 # 视频模型：批次级冻结；空字符串 = 跟随服务端默认模型。
                 "model": model,
+                # 人物库：批次级冻结；空 = 老批次（A 库）。生产时原样写进每个 job。
+                "persona": persona,
                 # 生成声音：批次级开关，默认 False；生产时透传给 job → 引擎 parameters.audio。
                 "audio": audio,
                 "tag_filters": {}, "tag_excludes": {},
@@ -1021,15 +1033,18 @@ class BatchManager:
             batch = self._authorized(batch_id, user)
             resolution = str(batch.get("resolution") or "720P")
             out_seconds = self.output_seconds_of(batch)
+            # 候选只从本批次冻结的库出（空 = 老批次，不按人物过滤，保持旧行为）。
+            persona = str(batch.get("persona") or "")
         catalog = self._catalog()
         try:
-            matched = catalog.filter_items(tag_filters, tag_excludes)
+            matched = catalog.filter_items(tag_filters, tag_excludes, persona=persona or None)
         except TemplateError as exc:
             raise BatchError(str(exc)) from None
         # 排除标签筛掉多少条：只用于说明「候选为什么变少」，量级是内存里几百条，重复算一次不心疼。
         exclude_skipped = 0
         if any(tag_excludes.values()):
-            exclude_skipped = max(0, len(catalog.filter_items(tag_filters)) - len(matched))
+            exclude_skipped = max(0, len(catalog.filter_items(tag_filters, persona=persona or None))
+                                  - len(matched))
         used_skipped = 0
         if hide_used:
             used_ids = set(self.usage.used(self._usage_style(batch)))
@@ -1054,6 +1069,7 @@ class BatchManager:
                 "id": str(item.get("id")),
                 "name": str(item.get("name") or ""),
                 "tags": list(item.get("tags") or []),
+                "persona": str(item.get("persona") or "A"),
                 "ready": bool(item.get("url") or item.get("key")),
                 "rating": int(item.get("rating") or 0),
                 "uploaded_at": float(item.get("uploaded_at") or 0),
@@ -1110,7 +1126,8 @@ class BatchManager:
                 catalog = self._catalog()
                 try:
                     templates = catalog.pick_by_ids(
-                        incoming, max_items=self.settings.max_batch_items)
+                        incoming, max_items=self.settings.max_batch_items,
+                        persona=str(batch.get("persona") or "") or None)
                 except TemplateError as exc:
                     raise BatchError(str(exc)) from None
                 names = {str(item.get("id")): str(item.get("name") or "")
@@ -1161,7 +1178,8 @@ class BatchManager:
                 raise BatchError(f"清单最多 {self.settings.max_batch_items} 条。", 409)
             try:
                 templates = catalog.pick_by_ids([str(value) for value in template_ids],
-                                                max_items=self.settings.max_batch_items)
+                                                max_items=self.settings.max_batch_items,
+                                                persona=str(batch.get("persona") or "") or None)
             except TemplateError as exc:
                 raise BatchError(str(exc)) from None
             batch["items"] = [{
@@ -1298,6 +1316,8 @@ class BatchManager:
                 audio=audio,
                 # 模型随 job 落盘：重试/重启接回时不会被悄悄换回服务端默认。
                 model=model,
+                # 人物库随 job 落盘：历史/重试时能自证这批模板属于谁。
+                persona=str(batch.get("persona") or ""),
                 images=slots,
             )
         except ValueError as exc:

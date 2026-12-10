@@ -18,6 +18,9 @@
     enabled: false, loaded: false, loading: false,
     revision: 0, updatedAt: 0, updatedBy: '',
     videos: [], byId: new Map(), categories: [],
+    // 人物库：A=秦磊（历史库），B/C…=新增。persona 是列表筛选（''=全部），
+    // personas/personaCounts 来自 snapshot，管理面板只有管理员能写。
+    personas: [], personaCounts: {}, defaultPersona: 'A', persona: '', personaError: '',
     library: { tags: [], categories: {}, usage: {} },
     stats: {}, filters: {}, query: '', status: 'active', sort: 'id', onlyReady: false,
     ratingFilter: 'all',
@@ -161,6 +164,15 @@
     state.videos = data.videos || [];
     state.byId = new Map(state.videos.map(video => [video.id, video]));
     state.stats = data.stats || {};
+    // 人物库：snapshot 里带全量清单（含停用库，方便看历史行）；筛选值不存在时回「全部」
+    state.personas = Array.isArray(data.personas) ? data.personas : [];
+    state.personaCounts = data.persona_counts && typeof data.persona_counts === 'object' ? data.persona_counts : {};
+    state.defaultPersona = String(data.default_persona || 'A');
+    if (window.PersonaUI) PersonaUI.apply(data);
+    const knownPersonas = new Set(state.personas.map(item => item.id));
+    if (state.persona && !knownPersonas.has(state.persona)) state.persona = '';
+    renderPersonaFilter();
+    renderPersonaDrawer();
     // 别人删掉的视频不能继续留在勾选里
     for (const id of [...state.selected]) if (!state.byId.has(id)) state.selected.delete(id);
     if (state.previewId && !state.byId.has(state.previewId)) state.previewId = '';
@@ -352,6 +364,7 @@
       if (state.status === 'active' && (video.deprecated || !video.tags.length)) return false;
       if (state.status === 'deprecated' && !video.deprecated) return false;
       if (state.status === 'untagged' && (video.deprecated || video.tags.length)) return false;
+      if (state.persona && String(video.persona || '') !== state.persona) return false;
       if (state.onlyReady && !video.ready) return false;
       if (state.ratingFilter !== 'all') {
         const rating = Number(video.rating || 0);
@@ -387,6 +400,205 @@
     const pages = Math.max(1, Math.ceil(list.length / state.pageSize));
     if (state.page > pages) state.page = pages;
   }
+
+  /* -------------------------------------------------------- 人物库（视频库页）
+     视频库是模板视频的唯一入口：这里按人物库分列、看每库的条数，管理员在这里
+     新建 / 改名 / 排序 / 停用 / 把视频移到别的库；非管理员只读（不渲染写按钮，
+     服务端 /api/personas* 也会按角色 403）。改名不影响文件名里的编号字母。 */
+  function personaList() {
+    return Array.isArray(state.personas) ? state.personas : [];
+  }
+  function personaName(id) {
+    const pid = String(id || '');
+    const item = personaList().find(entry => entry.id === pid);
+    return item ? (item.name || `人物 ${pid}`) : pid;
+  }
+  function personaCount(id) {
+    const value = state.personaCounts ? state.personaCounts[String(id || '')] : null;
+    if (!value || typeof value !== 'object') return 0;
+    // 视频库按「总条数」显示；小批量页的候选数（candidates）口径不同，别混着用
+    if (value.candidates != null) return Number(value.candidates || 0);
+    return Number(value.total || 0);
+  }
+  function renderPersonaFilter() {
+    const select = $('tag-persona');
+    const admin = !!(window.PersonaUI && PersonaUI.isAdmin());
+    const manageBtn = $('tag-persona-manage');
+    if (manageBtn) manageBtn.classList.toggle('hidden', !admin);
+    const bulkBtn = $('tag-bulk-persona');
+    if (bulkBtn) bulkBtn.classList.toggle('hidden', !admin);
+    if (!select) return;
+    if (!personaList().length) { select.classList.add('hidden'); return; }
+    select.classList.remove('hidden');
+    select.replaceChildren();
+    const all = document.createElement('option');
+    all.value = '';
+    all.textContent = `全部人物（${state.videos.length} 条）`;
+    select.append(all);
+    for (const item of personaList()) {
+      const option = document.createElement('option');
+      option.value = item.id;
+      option.textContent = `${item.id} · ${item.name || '未命名'}${item.active ? '' : '（已停用）'} · ${personaCount(item.id)} 条`;
+      select.append(option);
+    }
+    select.value = state.persona || '';
+  }
+  function renderPersonaDrawer() {
+    const box = $('persona-list');
+    if (!box) return;
+    box.replaceChildren();
+    const admin = !!(window.PersonaUI && PersonaUI.isAdmin());
+    if (!personaList().length) {
+      box.append(emptyNode('还没有人物库，先在上面的输入框里新建一个。'));
+      return;
+    }
+    for (const item of personaList()) {
+      const row = document.createElement('div');
+      row.className = 'persona-list-row' + (item.active ? '' : ' is-off');
+      const main = document.createElement('div');
+      main.className = 'persona-list-main';
+      const badge = document.createElement('span');
+      badge.className = 'persona-badge';
+      badge.textContent = item.id;
+      const name = document.createElement('b');
+      name.textContent = item.name || '未命名';
+      const meta = document.createElement('span');
+      meta.className = 'persona-list-meta';
+      meta.textContent = `${personaCount(item.id)} 条视频 · ${item.active ? (item.locked ? '默认库' : '启用中') : '已停用'}`;
+      main.append(badge, name, meta);
+      row.append(main);
+      if (admin) {
+        const actions = document.createElement('div');
+        actions.className = 'persona-list-actions';
+        actions.append(personaAction('改名', () => renamePersona(item, name, actions)));
+        if (!item.locked) {
+          actions.append(personaAction('↑', () => movePersona(item, -1), '上移'),
+                         personaAction('↓', () => movePersona(item, 1), '下移'));
+        }
+        const toggle = personaAction(item.active ? '停用' : '启用', () => togglePersona(item),
+                                     item.locked ? '默认人物库不能停用（可改名为实际人物名）' : '');
+        if (item.locked) toggle.disabled = true;
+        actions.append(toggle);
+        row.append(actions);
+      }
+      box.append(row);
+    }
+  }
+  function personaAction(text, handler, title) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'quiet btn-sm';
+    btn.textContent = text;
+    if (title) btn.title = title;
+    btn.addEventListener('click', handler);
+    return btn;
+  }
+  async function personaPost(path, body, okText) {
+    try {
+      await api(path, { method: 'POST', body: JSON.stringify(body) });
+      state.loaded = false;
+      state.revision = 0;
+      await load();
+      if (app().reloadTemplates) Promise.resolve(app().reloadTemplates()).catch(() => {});
+      if (okText) toast(okText);
+      return true;
+    } catch (err) {
+      const error = $('persona-error');
+      if (error) {
+        error.textContent = err.message;
+        error.classList.remove('hidden');
+      }
+      toast(err.message);
+      return false;
+    }
+  }
+  function renamePersona(item, nameNode, actionsNode) {
+    const input = document.createElement('input');
+    input.className = 'persona-rename-input';
+    input.maxLength = 20;
+    input.value = item.name || '';
+    nameNode.replaceWith(input);
+    actionsNode.replaceChildren(
+      personaAction('保存', async () => {
+        const value = input.value.trim();
+        if (!value) { toast('人物名不能为空'); return; }
+        const ok = await personaPost(`/api/personas/${encodeURIComponent(item.id)}`, { name: value }, `人物库 ${item.id} 已改名为 ${value}`);
+        if (!ok) input.replaceWith(nameNode);
+      }),
+      personaAction('取消', () => { input.replaceWith(nameNode); renderPersonaDrawer(); }),
+    );
+    input.focus();
+    input.select();
+  }
+  async function movePersona(item, delta) {
+    if (item.locked) { toast('默认人物库固定在第一位，不能移动'); return; }
+    const order = personaList().map(entry => entry.id);
+    const from = order.indexOf(item.id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= order.length) return;
+    if (personaList()[to].locked) { toast('默认人物库固定第一位，别的库不能挤到它前面'); return; }
+    [order[from], order[to]] = [order[to], order[from]];
+    await personaPost('/api/personas/order', { ids: order }, '人物库顺序已调整');
+  }
+  async function togglePersona(item) {
+    if (item.locked) { toast('默认人物库不能停用'); return; }
+    await personaPost(`/api/personas/${encodeURIComponent(item.id)}`, { active: !item.active },
+      item.active ? `人物库 ${item.id} 已停用（老批次不受影响）` : `人物库 ${item.id} 已启用`);
+  }
+  function closeBulkMoveMenu() {
+    const menu = $('persona-move-menu');
+    if (menu) menu.remove();
+  }
+  function openBulkMoveMenu() {
+    const ids = [...state.selected];
+    if (!ids.length) { toast('先勾选要移动的视频'); return; }
+    closeBulkMoveMenu();
+    const menu = document.createElement('div');
+    menu.className = 'persona-move-menu';
+    menu.id = 'persona-move-menu';
+    const title = document.createElement('b');
+    title.textContent = `把 ${ids.length} 条视频移到…`;
+    menu.append(title);
+    for (const item of personaList()) {
+      // 停用的库不接收新视频：候选池按启用库下发，移进去等于把视频藏起来
+      if (!item.active) continue;
+      menu.append(personaAction(`${item.id} · ${item.name || '未命名'}（${personaCount(item.id)} 条）`, async () => {
+        closeBulkMoveMenu();
+        await personaPost('/api/tags/set_persona', { ids, persona: item.id }, `已把 ${ids.length} 条视频移到人物库 ${item.id}`);
+        // 移库不删除视频，但当前筛选可能已经不含它们：勾选里去掉，避免误操作到看不见的行
+        const moved = new Set(ids);
+        setSelection(new Set([...state.selected].filter(id => !moved.has(id))));
+      }));
+    }
+    menu.append(personaAction('取消', closeBulkMoveMenu));
+    const anchor = $('tag-bulk-persona');
+    if (anchor) anchor.after(menu); else document.body.append(menu);
+  }
+  function openPersonaDrawer() {
+    closeBulkMoveMenu();
+    const drawer = $('persona-drawer');
+    const error = $('persona-error');
+    if (error) error.classList.add('hidden');
+    renderPersonaDrawer();
+    if (drawer) drawer.classList.remove('hidden');
+  }
+  function closePersonaDrawer() {
+    const drawer = $('persona-drawer');
+    if (drawer) drawer.classList.add('hidden');
+  }
+  // 抽屉和批量移库菜单都是浮层：Esc 关掉，点抽屉外面也关，别把人困在浮层里。
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    closePersonaDrawer();
+    closeBulkMoveMenu();
+  });
+  document.addEventListener('click', (event) => {
+    const drawer = $('persona-drawer');
+    if (!drawer || drawer.classList.contains('hidden')) return;
+    if (drawer.contains(event.target)) return;
+    if (event.target.closest && event.target.closest('#tag-persona-manage')) return;
+    closePersonaDrawer();
+  });
 
   function renderTable() {
     const table = $('tag-table');
@@ -436,7 +648,16 @@
 
       const idCell = document.createElement('span');
       idCell.className = 'tag-row-id';
-      idCell.textContent = video.id;
+      // 看「全部人物」时给每行标一个库字母；已经按库筛选时这列没信息量，不再重复
+      const rowPersona = String(video.persona || '');
+      if (rowPersona && !state.persona) {
+        const badge = document.createElement('span');
+        badge.className = 'persona-row-badge';
+        badge.textContent = rowPersona;
+        badge.title = `人物库 ${personaName(rowPersona)}`;
+        idCell.append(badge);
+      }
+      idCell.append(document.createTextNode(video.id));
 
       const nameCell = document.createElement('span');
       nameCell.className = 'tag-row-name';
@@ -1119,6 +1340,25 @@
   const UPLOAD_EXT = ['.mp4', '.mov', '.m4v'];
   state.upload = { items: [], tags: new Set(), busy: false };
 
+  function renderUploadPersona() {
+    const select = $('upload-persona');
+    const field = $('upload-persona-field');
+    if (!select) return;
+    const enabled = !!(window.PersonaUI && PersonaUI.isEnabled());
+    if (field) field.classList.toggle('hidden', !enabled);
+    if (!enabled) return;
+    const fallback = state.persona || PersonaUI.current();
+    PersonaUI.fillSelect(select, { value: fallback });
+    const hint = $('upload-persona-hint');
+    const sync = () => {
+      if (!hint) return;
+      const pid = select.value || PersonaUI.current();
+      hint.textContent = `登记到「${PersonaUI.chipLabel(pid)}」；自动编号时文件名带前缀，如 ${pid || 'B'}-0001.mp4，与旧库 A-0001 区分。`;
+    };
+    select.onchange = sync;
+    sync();
+  }
+
   function openUpload() {
     if (state.upload.busy) { toast('正在上传，请稍候'); return; }
     state.upload.items = [];
@@ -1126,6 +1366,7 @@
     $('upload-error').classList.add('hidden');
     $('upload-files').value = '';
     renderUploadTags();
+    renderUploadPersona();
     renderUploadList();
     $('upload-modal').classList.remove('hidden');
   }
@@ -1219,7 +1460,7 @@
     $('upload-start').textContent = state.upload.busy ? '上传中…' : '开始上传';
   }
 
-  function uploadOne(item, tags) {
+  function uploadOne(item, tags, persona) {
     return new Promise((resolve) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/tags/videos/upload');
@@ -1227,6 +1468,8 @@
       xhr.setRequestHeader('X-File-Name', encodeURIComponent(item.file.name));
       xhr.setRequestHeader('X-Tags', encodeURIComponent(JSON.stringify(tags)));
       xhr.setRequestHeader('X-Auto-Number', $('upload-auto-number').checked ? '1' : '0');
+      // 人物库：视频登记到该库，文件名自动带库字母前缀（B-0001.mp4）；不传=默认库
+      if (persona) xhr.setRequestHeader('X-Persona', encodeURIComponent(persona));
       xhr.upload.onprogress = (event) => {
         if (!event.lengthComputable) return;
         item.progress = Math.min(99, Math.round((event.loaded / event.total) * 100));
@@ -1275,6 +1518,8 @@
     const queue = state.upload.items.filter(item => item.status === '等待' || item.status === '失败');
     if (!queue.length) return;
     state.upload.busy = true;
+    // 上传目标人物库在开跑前定死，避免传到一半有人切下拉导致同一批视频进两个库
+    const persona = $('upload-persona') ? $('upload-persona').value : '';
     $('upload-error').classList.add('hidden');
     renderUploadList();
     let ok = 0;
@@ -1284,7 +1529,7 @@
         item.status = '上传中';
         item.error = '';
         renderUploadList();
-        await uploadOne(item, tags);
+        await uploadOne(item, tags, persona);
         if (item.status === '完成') ok += 1; else failed += 1;
       }
     } finally {
@@ -1415,6 +1660,41 @@
   $('upload-close').addEventListener('click', closeUpload);
   $('upload-files').addEventListener('change', (event) => addUploadFiles(event.target.files));
   $('upload-start').addEventListener('click', startUpload);
+
+  /* 人物库：筛选 / 管理面板 / 批量移库（写操作只对管理员可见，服务端另有角色校验） */
+  $('tag-persona').addEventListener('change', (event) => {
+    state.persona = event.target.value;
+    state.page = 1;
+    closeBulkMoveMenu();
+    renderAll();
+  });
+  $('tag-persona-manage').addEventListener('click', openPersonaDrawer);
+  $('persona-drawer-close').addEventListener('click', closePersonaDrawer);
+  $('tag-bulk-persona').addEventListener('click', openBulkMoveMenu);
+  $('persona-create-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const input = $('persona-name');
+    const name = input.value.trim();
+    const error = $('persona-error');
+    if (error) error.classList.add('hidden');
+    if (!name) { toast('请先填人物名'); input.focus(); return; }
+    try {
+      const before = new Set(personaList().map(item => item.id));
+      await api('/api/personas', { method: 'POST',
+        body: JSON.stringify({ name, revision: state.revision }) });
+      input.value = '';
+      state.loaded = false;
+      state.revision = 0;
+      await load();
+      const created = personaList().find(item => !before.has(item.id)) || null;
+      if (created) { state.persona = created.id; state.page = 1; renderAll(); }
+      if (app().reloadTemplates) Promise.resolve(app().reloadTemplates()).catch(() => {});
+      toast(created ? `已新建人物库 ${created.id} · ${created.name}，上传视频时选它即可` : '人物库已新建');
+    } catch (err) {
+      if (error) { error.textContent = err.message; error.classList.remove('hidden'); }
+      toast(err.message);
+    }
+  });
   const uploadDrop = $('upload-drop');
   ['dragenter', 'dragover'].forEach(name => uploadDrop.addEventListener(name, (event) => {
     event.preventDefault();

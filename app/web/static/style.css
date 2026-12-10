@@ -1020,3 +1020,38 @@ footer { padding: 24px 0 8px; color: #98a1af; font-size: 11.5px; text-align: cen
 .audio-ref-item b{flex:0 0 auto;font-size:13px}
 .audio-ref-item .muted{flex:1 1 auto;min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .audio-ref-actions{display:flex;gap:6px;flex:0 0 auto}
+
+/* ---------- 人物库（小批量 / 大批量 / 视频库共用） ---------- */
+.persona-field > span{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
+.persona-switch{display:block;margin-top:2px}
+.persona-chips{display:flex;flex-wrap:wrap;gap:6px}
+.persona-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--line-strong);border-radius:999px;background:var(--paper);color:var(--ink-2);font:inherit;font-size:12.5px;line-height:1.2;cursor:pointer;transition:background .12s,border-color .12s,color .12s}
+.persona-chip:hover:not(:disabled){border-color:var(--blue);color:var(--ink)}
+.persona-chip.is-on{background:var(--blue);border-color:var(--blue);color:#fff}
+.persona-chip.is-on .persona-count,.persona-chip.is-on .persona-badge{color:rgba(255,255,255,.92)}
+.persona-chip.is-on .persona-badge{background:rgba(255,255,255,.2);border-color:transparent}
+.persona-chip:disabled{cursor:not-allowed;opacity:.55}
+.persona-chip.is-off{border-style:dashed}
+.persona-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 4px;border:1px solid var(--line-strong);border-radius:6px;font-size:11px;font-weight:700;letter-spacing:.02em;color:var(--ink-2);background:var(--bg)}
+.persona-name{font-weight:600;max-width:11em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.persona-count{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.persona-off{font-size:11px;color:var(--muted)}
+.persona-frozen{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;background:rgba(37,99,235,.08);color:var(--blue-dark);font-size:12px}
+.persona-frozen b{font-weight:700}
+.persona-row-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;margin-right:6px;padding:0 4px;border-radius:6px;background:var(--bg);border:1px solid var(--line-strong);color:var(--ink-2);font-size:11px;font-weight:700;vertical-align:1px}
+.persona-list{display:grid;gap:6px;margin-top:10px}
+.persona-list-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--paper)}
+.persona-list-row.is-off{opacity:.7}
+.persona-list-main{display:flex;align-items:center;gap:8px;min-width:0}
+.persona-list-main b{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.persona-list-meta{font-size:12px;color:var(--muted)}
+.persona-list-actions{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.persona-list-actions button{padding:3px 8px;font-size:12px}
+.persona-manage-note{margin-top:10px;font-size:12px;line-height:1.55}
+.upload-persona{margin:10px 0 0}
+.upload-persona select{max-width:340px}
+.upload-persona small{display:block;margin-top:4px;font-size:12px}
+.persona-move-menu{position:fixed;right:24px;bottom:96px;z-index:70;display:grid;gap:4px;min-width:220px;padding:10px;border:1px solid var(--line-strong);border-radius:10px;background:var(--paper);box-shadow:var(--shadow-pop)}
+.persona-move-menu b{font-size:12px;color:var(--muted);margin-bottom:2px}
+.persona-move-menu button{justify-content:flex-start;text-align:left}
+.persona-rename-input{width:100%;max-width:220px;padding:3px 6px;border:1px solid var(--line-strong);border-radius:6px;font:inherit;font-size:13px}

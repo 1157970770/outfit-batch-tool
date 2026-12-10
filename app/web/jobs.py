@@ -397,6 +397,9 @@ class JobManager:
                # 视频模型：空 = 跟随 server/config.json → wan.model（老客户端零改动）；
                # 显式传值必须是 wan_api.VIDEO_MODELS 里的键。
                model: str = "",
+               # 人物库归属（A/B/…）：批次冻结后随每个 job 落盘，历史/重试时能自证
+               # 「这批是谁的模板」；空 = 老数据（按 A 处理）。
+               persona: str = "",
                audio: bool = False,
                audio_ref: dict | None = None,
                admin: bool = False, images: list[dict] | None = None) -> dict:
@@ -489,6 +492,8 @@ class JobManager:
             "resolution": resolution, "duration": duration, "duration_mode": duration_mode,
             # 视频模型快照：建任务时即解析成具体键（老 job 缺这个键 → 跟随服务端默认）。
             "model": model_key,
+            # 人物库快照：空表示老路径（A 库）。混库在提交前就被拦掉，这里只落归属。
+            "persona": str(persona or ""),
             # 是否让模型生成音轨（配音）。换装默认 False；试跑/批次勾选后才 True。
             "audio": bool(audio),
             # 参考音源快照（id/name/key）；没有就是 None，老数据同样缺这个键。

@@ -256,17 +256,41 @@
     $('count-select').querySelectorAll('option').forEach(o => { if (Number(o.value) > data.service.max_items) o.disabled = true; });
     applyPrompts(state.prompts);
     applyAudioRefs(data.service.audio_refs || []);
+    // 人物库：A=秦磊（历史库），B/C…=后续新增人物。切换后模板与标签都按库重新拉。
+    if (window.PersonaUI) { PersonaUI.apply(data.service); renderPersonaSwitch(); }
     // 视频模型选择器：选项来自后端（wan_api.VIDEO_MODELS），页面不写死模型名。
     fillVideoModelSelect('model-select');
     await loadTemplates(); updateSummary(); await refreshJobs();
     clearInterval(state.timer); state.timer = setInterval(() => { if (!document.hidden) refreshJobs(); }, 3500);
   }
+  /* ---------- 人物库（小批量页） ----------
+     人物库是模板视频的分库维度，后端按 persona 下发候选与标签取值；切库等于换一套模板，
+     所以切完要清掉上一库的标签勾选与已选模板，避免「A 库勾的场景 + B 库的模板」混用。 */
+  function personaId() {
+    return (window.PersonaUI && PersonaUI.isEnabled()) ? PersonaUI.current() : '';
+  }
+  function renderPersonaSwitch() {
+    if (!window.PersonaUI) return;
+    PersonaUI.render('create-persona', {
+      onChange: (id) => {
+        state.picked.clear();
+        state.tagFilters = {};
+        document.querySelectorAll('.tag-filter-input').forEach(input => { input.checked = false; });
+        loadTemplates();
+        toast(`已切换到人物库 ${PersonaUI.chipLabel(id)}，候选已重新加载。`);
+      },
+    });
+  }
+
   async function loadTemplates() {
     try {
-      const data = await api('/api/templates');
+      const persona = personaId();
+      const data = await api(`/api/templates${persona ? `?persona=${encodeURIComponent(persona)}` : ''}`);
       state.templates = data.items || [];
       state.tagCategories = data.categories || [];
       state.tagValues = data.tag_values || {};
+      // /api/templates 也带 personas + 每个库的候选数：上传/停用后切回小批量页数字要跟着变。
+      if (window.PersonaUI) { PersonaUI.apply(data); renderPersonaSwitch(); }
       renderTagFilters();
       refreshFilteredTemplates();
     } catch (err) { $('notice').textContent = err.message; $('notice').classList.remove('hidden'); }
@@ -598,7 +622,8 @@
       ? state.audioRefs.find(item => item.id === refSelect.value) : null;
     const refLabel = refItem ? ` · 参考音源 ${refItem.name || '未命名'}` : '';
     const setting = `${videoModelLabel($('model-select').value) ? `${videoModelLabel($('model-select').value)} · ` : ''}${$('resolution').value} · ${$('duration').value === '-1' ? '跟随场景时长' : `${$('duration').value} 秒`}${withAudio ? ' · 带声音' : ''}${refLabel} · ${prompt ? prompt.title : '标准换装'}${style ? ` · 上衣 ${style}` : ''}${edited ? ' · 已微调提示词' : ''}`;
-    $('summary-detail').textContent = `${setting} · 筛选后 ${available} 个场景${available && !readyAvailable ? ' · 尚未上传云端，暂不能生成' : ''}`;
+    const persona = (window.PersonaUI && PersonaUI.isEnabled()) ? ` · 人物库 ${PersonaUI.chipLabel(PersonaUI.current())}` : '';
+    $('summary-detail').textContent = `${setting}${persona} · 筛选后 ${available} 个场景${available && !readyAvailable ? ' · 尚未上传云端，暂不能生成' : ''}`;
     $('submit-btn').disabled = state.submitting || !available || !readyAvailable || !count || count > available;
     // 数量是分段按钮：值改了还要把高亮同步过去，否则点了没反应（值其实变了）
     syncCountButtons();
@@ -708,6 +733,8 @@
         resolution: $('resolution').value, duration: Number($('duration').value),
         // 视频模型：操作人员可选（Wan 3.0 / HappyWan），随任务冻结、重试透传。
         model: $('model-select').value, confirmed: true,
+        // 人物库：一个任务只属于一个人物库，后端会校验模板必须都在这个库里。
+        persona: personaId(),
         // 生成声音（配音）：默认关，勾选后随任务下发到引擎 parameters.audio。
         audio: !!($('opt-audio') && $('opt-audio').checked),
         // 参考音源：只传 id，服务端现查 Key 并签 URL（不信任客户端给的路径）。

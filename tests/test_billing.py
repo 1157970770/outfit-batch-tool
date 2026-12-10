@@ -192,7 +192,7 @@ class FakeJobs:
 
     def create(self, owner, image_path, image_name, templates, prompt_id, resolution,
                duration, prompt, *, batch_ref="", limit_items=None, tags=None, style_no="",
-               category="", duration_mode="", model="", audio=False, images=None, admin=False):
+               category="", duration_mode="", model="", audio=False, images=None, admin=False, persona=""):
         job = {
             "id": f"job-{len(self.created) + 1}", "owner": owner, "status": "queued",
             "batch_ref": batch_ref, "category": category, "records": [],

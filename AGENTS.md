@@ -96,6 +96,11 @@ New-Item -ItemType Junction -Path 'D:\批量视频任务设计区\web-data-dev\u
 另有一个「生图」tab：提示词 + 参考图直接出图（老张 API 的 GPT Image VIP 与 Nano Banana 2.1，与视频链路完全独立）。
 还有一个「自由视频」tab：提示词 + 任意参考图/视频/音频直接生产（文生视频、参考图生视频、视频编辑、配音），
 不选模板、不填款号，任务不落 `web-data/jobs`、不进 `BatchRunner`，见 [docs/free-video-tab.md](docs/free-video-tab.md)。
+**模板视频按人物分库（2026-12-10 起）**：真源 `template_tags.json` 升到 schema 4，多出
+`personas[]`（A 秦磊 / B / C…，A 锁定不可停用）和每条视频的 `persona`；小批量、大批量、视频库
+三处都能切库，**一个任务 / 一个批次只能选一个人**，批次建好即冻结。新库上传自动命名
+`B-0001.mp4` 这种前缀（各库从 0001 起；A 保持历史命名），标签库仍全局共享。见
+[docs/persona-libraries.md](docs/persona-libraries.md)。
 
 | 组成 | 入口 | 说明 |
 | --- | --- | --- |
@@ -104,6 +109,7 @@ New-Item -ItemType Junction -Path 'D:\批量视频任务设计区\web-data-dev\u
 | 生图 | `app/imggen/` | 独立队列 + urllib 客户端，不占视频的在飞名额 |
 | 自由视频 | `app/videogen/` | 独立队列 + 独立记录；复用 `WanClient` 但与换装/模板/COS 归档链路无关 |
 | 批次档案 | `app/web/batch_archive.py` | 款号 / 提示词 / 参考图永久副本；删批次保留，见 [docs/batch-archive.md](docs/batch-archive.md) |
+| 人物库 | `tools/template_store.py` + `app/web/tag_api.py` | 模板视频按人分库（A/B/C…），管理员建/改名/排序/停用，见 [docs/persona-libraries.md](docs/persona-libraries.md) |
 | 款号定妆图对照表 | `app/web/style_board.py` | 只读汇总批次：款号 / 提示词 / 定妆图 + 细节图；设计区指向运行区生产数据 |
 
 ## 2. 三分钟跑起来
@@ -277,7 +283,7 @@ python tests/test_style_board.py # 款号定妆图对照表：分组口径 / 只
 python tests/test_frontend_copy.py # 前端剪贴板：全站复制只走 copyText，且必须带 execCommand 兜底
 ```
 
-`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频、参考音源库、数据镜像与款号对照表端到端（38 套，含 `test_audio_refs`、`test_style_board`、`test_frontend_copy`、`test_path_relocate`、`test_manifest_recovery`、`test_submit_guard`），全部离线运行。
+`tests/run_all.py` 覆盖引擎、存储、网页接口、批次、批次永久档案、生图、自由视频、参考音源库、数据镜像与款号对照表端到端（39 套，含 `test_personas`、`test_audio_refs`、`test_style_board`、`test_frontend_copy`、`test_path_relocate`、`test_manifest_recovery`、`test_submit_guard`），全部离线运行。
 
 > `test_manifest_recovery` 锁的是 2026-11-16 那次事故的三条防线：云端 manifest 拉取失败**不许清空**内存索引、
 > `web-data/manifest-cache.json` 缓存兜底、索引为空时后台自动重试自愈。改 `WebApplication._pull_manifest` /
@@ -323,6 +329,7 @@ python tests/test_frontend_copy.py # 前端剪贴板：全站复制只走 copyTe
 | [docs/ps-assistant.md](docs/ps-assistant.md) | PS 助手 tab（去紫）：算法口径、接口、像素上限与排障 |
 | [docs/free-video-tab.md](docs/free-video-tab.md) | 自由视频 tab（通用 wan3.0）：用法、接口、参数口径、数据落盘、并发计费与限制 |
 | [docs/batch-archive.md](docs/batch-archive.md) | **批次永久档案**：目录结构、触发时机、ZIP 接口、历史补档、备份恢复与已知边界 |
+| [docs/persona-libraries.md](docs/persona-libraries.md) | **人物库**：模板视频按人分库（A/B/C…）、schema 4 数据模型、接口与权限、前缀命名、迁移回滚、UI 三处入口 |
 | [docs/production-data.md](docs/production-data.md) | **生产数据镜像**：SQLite 只读副本的表/视图字段、金额口径、外部程序（Python/LLM、Excel、Power BI）接法、新鲜度与排障 |
 | [docs/llm-data-access.md](docs/llm-data-access.md) | **给 LLM / Agent 的数据获取指南**：怎么连、有哪些表、自然语言→SQL 速查、字段口径与别做的事（要查数据先读这篇） |
 | [docs/README.md](docs/README.md) | 全部文档索引（现行 / 历史） |

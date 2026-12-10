@@ -8,7 +8,7 @@
   <!-- 界面默认模式由服务端注入：开发版（dev_mode）为 studio 单屏版，生产为 classic 旧版。
        生产不提供新版切换入口，?ui=modern / 本地存储都不生效，避免未验收界面误上生产。 -->
   <script src="/static/ui-mode.js?v=20261116a"></script>
-  <link rel="stylesheet" href="/static/style.css?v=20261205a">
+  <link rel="stylesheet" href="/static/style.css?v=20261210a">
   <link rel="stylesheet" href="/static/tag-filter.css">
   <link rel="stylesheet" href="/static/batch.css?v=20261111c">
   <link rel="stylesheet" href="/static/tag.css?v=20261104d">
@@ -20,9 +20,10 @@
   <link rel="stylesheet" href="/static/styleboard.css?v=20261116a">
   <!-- 多图槽位组件须先于 app.js / batch.js 加载（defer 保证顺序） -->
   <script defer src="/static/image-slots.js?v=20261105l"></script>
-  <script defer src="/static/app.js?v=20261205a"></script>
-  <script defer src="/static/batch.js?v=20261205a"></script>
-  <script defer src="/static/tag.js?v=20261104d"></script>
+  <script defer src="/static/persona.js?v=20261210a"></script>
+  <script defer src="/static/app.js?v=20261210a"></script>
+  <script defer src="/static/batch.js?v=20261210a"></script>
+  <script defer src="/static/tag.js?v=20261210a"></script>
   <script defer src="/static/ps.js?v=20261109d"></script>
   <script defer src="/static/imagegen.js?v=20261109e"></script>
   <script defer src="/static/videogen.js?v=20261208i"></script>
@@ -100,7 +101,13 @@
           </article>
 
           <article class="panel panel-scene">
-            <div class="panel-head"><span class="step">2</span><div><b>场景与参数</b><small>标签筛选 → 选择方式 → 数量画质</small></div></div>
+            <div class="panel-head"><span class="step">2</span><div><b>场景与参数</b><small>人物库 → 标签筛选 → 选择方式 → 数量画质</small></div></div>
+
+            <!-- 人物库：模板视频按人分库（A=秦磊，B/C…=新增人物）。切换后本页的标签与候选全部换成该库的。 -->
+            <div class="field persona-field">
+              <span>人物库 <small class="muted">（切换后模板候选、标签筛选跟着换）</small></span>
+              <div id="create-persona" class="persona-switch" role="group" aria-label="选择人物库"></div>
+            </div>
 
             <fieldset id="tag-filter-card" class="tag-filter-card hidden">
               <p class="filter-hint">同类别任一命中，不同类别需同时满足。</p>
@@ -215,6 +222,12 @@
                 <label class="field">任务分类<select id="batch-category" title="决定这批任务算哪条业务线；管理端的消耗按它分组统计"></select></label>
                 <label class="field">备注（可选，≤60 字）<input id="batch-title" maxlength="60" autocomplete="off" placeholder="例如 秋装第二批，测试光线"></label>
               </div>
+              <!-- 人物库：建批次时选定后整批冻结（一个批次只能一个人），建好不可改，要换请新建批次。 -->
+              <div class="field persona-field">
+                <span>人物库（整批冻结，一批只能一个人）</span>
+                <div id="batch-persona" class="persona-switch" role="group" aria-label="批次人物库"></div>
+                <small id="batch-persona-hint" class="muted">切换人物库只影响本批候选；已建好的批次不能改人物，需要换人物请新建批次。</small>
+              </div>
               <div class="field">
                 <span>款号标签（上衣必填，云端归档路径按上衣命名）</span>
                 <div class="tag-input-grid" id="batch-tags">
@@ -258,6 +271,7 @@
             <div class="batch-cand-toolbar">
               <div class="batch-toolbar-info">
                 <span id="batch-count-label" class="batch-count">清单 0 / 候选 0</span>
+                <span id="batch-persona-note" class="persona-frozen hidden"></span>
                 <span id="batch-tag-summary" class="muted batch-tag-summary"></span>
               </div>
               <div class="batch-toolbar-actions">
@@ -424,6 +438,7 @@
             <span id="tag-rev" class="tag-rev muted">未加载</span>
             <button id="tag-refresh" class="quiet" type="button">刷新</button>
             <button id="tag-upload-btn" class="primary" type="button">上传视频</button>
+            <button id="tag-persona-manage" class="quiet hidden" type="button">人物库管理</button>
             <button id="tag-versions-btn" class="quiet" type="button">版本历史</button>
             <button id="tag-library-btn" class="quiet" type="button">标签库管理</button>
           </div>
@@ -433,6 +448,7 @@
 
         <div class="tag-toolbar">
           <input id="tag-search" class="tag-search" maxlength="60" autocomplete="off" placeholder="搜索 模板ID / 文件名 / 相对路径">
+          <label class="field tag-compact">人物<select id="tag-persona" title="按人物库筛选视频；打标、弃用、下载只作用于当前筛选结果"></select></label>
           <label class="field tag-compact">状态<select id="tag-status">
             <option value="active" selected>在用</option>
             <option value="deprecated">已弃用</option>
@@ -497,6 +513,7 @@
                 <b id="tag-bulk-count">已选 0 条</b>
                 <button id="tag-bulk-deprecate" class="quiet btn-sm" type="button">批量弃用</button>
                 <button id="tag-bulk-restore" class="quiet btn-sm" type="button">批量恢复</button>
+                <button id="tag-bulk-persona" class="quiet btn-sm hidden" type="button" title="把选中的视频移到另一个人物库（管理员）">移到人物库</button>
                 <button id="tag-bulk-download" class="quiet btn-sm" type="button">下载选中</button>
               </div>
             </div>
@@ -565,6 +582,21 @@
           <p class="muted tag-lib-note">合并/删除会先显示「影响 N 条视频」，确认后立即生效且不可撤销；每次操作都会记录操作人。</p>
         </aside>
 
+        <aside id="persona-drawer" class="tag-drawer hidden" aria-label="人物库管理">
+          <div class="tag-drawer-head">
+            <h3>人物库管理</h3>
+            <button id="persona-drawer-close" class="quiet btn-sm" type="button">关闭</button>
+          </div>
+          <p class="muted persona-manage-note">人物库用来把模板视频按人分开：A = 秦磊（历史库），新建人物自动分配 B、C、D… 编号。停用后该库不再进新任务/新批次候选，老批次与历史记录不受影响；改名不影响已生成的记录与文件名编号。</p>
+          <form id="persona-create-form" class="tag-cat-create">
+            <input id="persona-name" maxlength="20" autocomplete="off" placeholder="新人物名，如 小雪">
+            <button class="primary btn-sm" type="submit">新建人物</button>
+          </form>
+          <p id="persona-error" class="error hidden"></p>
+          <div id="persona-list" class="persona-list"></div>
+          <p class="muted persona-manage-note">编号（A、B、C…）决定视频文件前缀，如 B-0001.mp4；编号随创建顺序固定，不随改名或排序变化。默认人物库给没指定人物的上传/任务用。</p>
+        </aside>
+
         <aside id="version-drawer" class="tag-drawer hidden" aria-label="版本历史">
           <div class="tag-drawer-head">
             <h3>版本历史</h3>
@@ -593,6 +625,10 @@
             <label class="batch-toggle upload-auto">
               <input id="upload-auto-number" type="checkbox" checked>
               <span>自动编号（忽略原文件名，按清单最后一个编号顺延，如 1412.mp4）</span>
+            </label>
+            <label id="upload-persona-field" class="field upload-persona">人物库
+              <select id="upload-persona"></select>
+              <small id="upload-persona-hint" class="muted">上传的视频登记到该人物库；文件名自动带人物前缀（如 B-0001.mp4），与旧库 A-0001 区分。</small>
             </label>
             <div id="upload-file-list" class="upload-list"></div>
             <div class="upload-tags">

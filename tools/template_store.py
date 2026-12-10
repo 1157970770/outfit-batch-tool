@@ -34,7 +34,10 @@ from tools.template_catalog import (
     validate_tag_name,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+LEGACY_SCHEMA_VERSIONS = (3,)
+# 人物库编号只用 A-Z 单个大写字母：A 是历史库（秦磊），新建依次 B、C、D…
+PERSONA_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 AUDIT_LIMIT = 500
 MAX_BULK_IDS = 2000
 MODES = ("replace", "add", "remove")
@@ -190,7 +193,9 @@ def _empty_data() -> dict:
         "updated_at": 0.0,
         "updated_by": "",
         "library": {"version": 2, "tags": [], "categories": {}, "category_order": list(TAG_CATEGORIES)},
-        "project": {"project_id": "", "source_root": "", "roots": [], "next_id": 1},
+        "project": {"project_id": "", "source_root": "", "roots": [], "next_id": 1,
+                    "default_persona": "A"},
+        "personas": [_default_persona("A")],
         "videos": [],
         "audit": [],
         "audit_dropped": 0,
@@ -238,6 +243,8 @@ def _normalize_video(raw: dict) -> dict:
         "rating": _clamp_rating(raw.get("rating")),
         "rating_at": float(raw.get("rating_at") or 0),
         "rating_by": str(raw.get("rating_by") or ""),
+        # 人物库编号（A/B/C…）：schema 3 的存量行没有这个键，读入时归到 A（秦磊）
+        "persona": _clean_persona_id(raw.get("persona")) or "A",
     }
 
 
@@ -291,12 +298,25 @@ def _normalize_data(raw: dict) -> dict:
         videos.append(video)
     videos.sort(key=lambda row: (not row["id"].isdigit(), int(row["id"]) if row["id"].isdigit() else 0, row["id"]))
 
+    personas = _normalize_personas(raw.get("personas"))
+    known_personas = {item["id"] for item in personas}
+    active_personas = [item["id"] for item in personas if item["active"]] or [personas[0]["id"]]
     project_raw = raw.get("project") if isinstance(raw.get("project"), dict) else {}
+    default_persona = _clean_persona_id(project_raw.get("default_persona")) or "A"
+    if default_persona not in known_personas:
+        default_persona = personas[0]["id"]
+    if default_persona not in active_personas:
+        default_persona = active_personas[0]
+    # 人物被删/改号的视频退回默认库；schema 3 的老行已在 _normalize_video 里归到 A
+    for row in videos:
+        if row["persona"] not in known_personas:
+            row["persona"] = default_persona
     project = {
         "project_id": str(project_raw.get("project_id") or ""),
         "source_root": str(project_raw.get("source_root") or ""),
         "roots": [str(value) for value in (project_raw.get("roots") or []) if str(value)],
         "next_id": int(project_raw.get("next_id") or (max((int(v["id"]) for v in videos if v["id"].isdigit()), default=0) + 1)),
+        "default_persona": default_persona,
     }
     audit = [entry for entry in (raw.get("audit") or []) if isinstance(entry, dict)][-AUDIT_LIMIT:]
     return {
@@ -306,11 +326,67 @@ def _normalize_data(raw: dict) -> dict:
         "updated_by": str(raw.get("updated_by") or ""),
         "library": {"version": 2, "tags": tags, "categories": categories, "category_order": order},
         "project": project,
+        "personas": personas,
         "videos": videos,
         "audit": audit,
         "audit_dropped": int(raw.get("audit_dropped") or 0),
         "migrated_from": raw.get("migrated_from") if isinstance(raw.get("migrated_from"), dict) else None,
     }
+
+
+def _default_persona(pid: str, name: str = "") -> dict:
+    """内置人物（A=秦磊）。schema 3 的存量库没有 personas，读入时用这条兜底。
+
+    A 是历史库（1691 条老模板 + 老批次都指着它），所以 locked=True：
+    可以改名（秦磊→实际人名），但不能停用、不能被挤出第一位，避免误操作把生产候选清空。
+    """
+    return {"id": pid,
+            "name": name or ("秦磊" if pid == "A" else f"人物{pid}"),
+            "order": PERSONA_LETTERS.index(pid) + 1 if pid in PERSONA_LETTERS else 1,
+            "active": True, "locked": pid == "A",
+            "created_at": 0.0, "created_by": ""}
+
+
+def _clean_persona_id(value) -> str:
+    """人物编号只认单个大写字母 A-Z；认不出返回空串，由调用方回落到默认库。"""
+    text = str(value or "").strip().upper()
+    return text if len(text) == 1 and text in PERSONA_LETTERS else ""
+
+
+def _normalize_persona(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    pid = _clean_persona_id(raw.get("id"))
+    if not pid:
+        return None
+    name = " ".join(str(raw.get("name") or "").split())[:20] or f"人物{pid}"
+    try:
+        order = int(raw.get("order"))
+    except (TypeError, ValueError):
+        order = PERSONA_LETTERS.index(pid) + 1
+    try:
+        created_at = float(raw.get("created_at") or 0.0)
+    except (TypeError, ValueError):
+        created_at = 0.0
+    return {"id": pid, "name": name, "order": order, "active": bool(raw.get("active", True)),
+            # locked 只按编号算，不从数据里读：A 永远受保护，改数据文件也不能解锁
+            "locked": pid == "A",
+            "created_at": created_at, "created_by": str(raw.get("created_by") or "")}
+
+
+def _normalize_personas(raw_list) -> list[dict]:
+    """人物表归一：去重、永远保留 A、按 order 重排（order 统一重算成 1..N）。"""
+    found: dict[str, dict] = {}
+    for raw in raw_list or []:
+        item = _normalize_persona(raw)
+        if item and item["id"] not in found:
+            found[item["id"]] = item
+    if "A" not in found:
+        found["A"] = _default_persona("A")
+    items = sorted(found.values(), key=lambda row: (0 if row.get("locked") else 1, row["order"], row["id"]))
+    for index, item in enumerate(items):
+        item["order"] = index + 1
+    return items
 
 
 class TemplateStore:
@@ -449,6 +525,42 @@ class TemplateStore:
             "changed": sum(1 for row in videos if row["changed"]),
             "uploaded": sum(1 for row in videos if row["uploaded"]),
         }
+
+    # ------------------------------------------------------------------ 人物库
+    def personas(self) -> list[dict]:
+        """人物库（按 order 排序，含停用项）；前端只读这份渲染切换器。"""
+        with self._lock:
+            return [copy.deepcopy(item) for item in self.data.get("personas") or []]
+
+    @property
+    def default_persona(self) -> str:
+        with self._lock:
+            return str((self.data.get("project") or {}).get("default_persona") or "A")
+
+    def persona_counts(self) -> dict[str, dict]:
+        """每个库的库存快照，给切换器上的计数徽标用（ready 由 catalog 叠加）。"""
+        with self._lock:
+            counts = {item["id"]: {"total": 0, "tagged": 0, "untagged": 0,
+                                   "deprecated": 0, "missing": 0, "uploaded": 0, "rated": 0}
+                      for item in self.data.get("personas") or []}
+            for row in self.data["videos"]:
+                bucket = counts.get(row.get("persona") or "")
+                if bucket is None:
+                    continue
+                bucket["total"] += 1
+                if row["deprecated"]:
+                    bucket["deprecated"] += 1
+                elif not row["tags"]:
+                    bucket["untagged"] += 1
+                else:
+                    bucket["tagged"] += 1
+                if row["missing"]:
+                    bucket["missing"] += 1
+                if row["uploaded"]:
+                    bucket["uploaded"] += 1
+                if int(row.get("rating") or 0) > 0:
+                    bucket["rated"] += 1
+            return counts
 
     # ------------------------------------------------------------------ 写入骨架
     def _fsync_dir(self) -> None:
@@ -651,6 +763,137 @@ class TemplateStore:
 
         return self._mutate(op, user=user, revision=revision, action="set_rating")
 
+    # ------------------------------------------------------------------ 人物库写
+    def _persona_locked(self, pid: str) -> dict | None:
+        return next((item for item in self.data.get("personas") or [] if item["id"] == pid), None)
+
+    def persona_create(self, name: str, *, user: str = "", revision: int | None = None) -> dict:
+        """新建人物：编号自动顺延（A 已占用 → B、C…），初始启用、排在最后。"""
+        label = " ".join(str(name or "").split())
+        if not label:
+            raise StoreError("请填写人物名称")
+        if len(label) > 20:
+            raise StoreError("人物名称最多 20 个字")
+
+        def op() -> dict:
+            personas = self.data.setdefault("personas", [])
+            if any(item["name"].casefold() == label.casefold() for item in personas):
+                raise StoreError("这个人物名称已经存在")
+            used = {item["id"] for item in personas}
+            free = next((letter for letter in PERSONA_LETTERS if letter not in used), "")
+            if not free:
+                raise StoreError("人物数量已达上限（26 个）")
+            item = {"id": free, "name": label, "order": len(personas) + 1, "active": True,
+                    "created_at": time.time(), "created_by": str(user or "")}
+            personas.append(item)
+            return {"changed": 1, "persona": copy.deepcopy(item),
+                    "detail": {"id": free, "name": label}}
+
+        return self._mutate(op, user=user, revision=revision, action="persona_create")
+
+    def persona_update(self, pid: str, *, name: str | None = None, active: bool | None = None,
+                       user: str = "", revision: int | None = None) -> dict:
+        """改名 / 停用；停用默认库时自动把默认库切到另一个启用的人物。"""
+        target = _clean_persona_id(pid)
+        if not target:
+            raise StoreError("人物编号不正确")
+        label = None if name is None else " ".join(str(name).split())
+        if label is not None and not label:
+            raise StoreError("请填写人物名称")
+        if label is not None and len(label) > 20:
+            raise StoreError("人物名称最多 20 个字")
+
+        def op() -> dict:
+            item = self._persona_locked(target)
+            if item is None:
+                raise NotFound(f"人物不存在：{pid}")
+            changed: dict = {}
+            if label is not None and label != item["name"]:
+                if any(other["id"] != target and other["name"].casefold() == label.casefold()
+                       for other in self.data.get("personas") or []):
+                    raise StoreError("这个人物名称已经存在")
+                item["name"] = label
+                changed["name"] = label
+            if active is not None and bool(active) != bool(item["active"]):
+                if not active and item.get("locked"):
+                    raise StoreError("默认人物库不能停用（可以改名为实际人物名）")
+                if not active:
+                    others = [row for row in self.data.get("personas") or []
+                              if row["id"] != target and row["active"]]
+                    if not others:
+                        raise StoreError("至少要保留一个启用的人物")
+                    if str(self.data["project"].get("default_persona")) == target:
+                        self.data["project"]["default_persona"] = others[0]["id"]
+                item["active"] = bool(active)
+                changed["active"] = bool(active)
+            result = {"changed": 1 if changed else 0, "persona": copy.deepcopy(item),
+                      "detail": {"id": target, **changed} if changed else {}}
+            if not changed:
+                result["detail"] = {}
+            return result
+
+        return self._mutate(op, user=user, revision=revision, action="persona_update")
+
+    def persona_reorder(self, ids, *, user: str = "", revision: int | None = None) -> dict:
+        """按传入顺序重排；没传的保持原相对顺序追加在后面（不会因此丢人物）。"""
+        order = [value for value in (_clean_persona_id(item) for item in ids or []) if value]
+        if len(order) != len(set(order)):
+            raise StoreError("人物排序里有重复编号")
+
+        def op() -> dict:
+            personas = self.data.get("personas") or []
+            known = {item["id"]: item for item in personas}
+            unknown = [pid for pid in order if pid not in known]
+            if unknown:
+                raise StoreError(f"人物不存在：{unknown[0]}")
+            head = [known[pid] for pid in order]
+            tail = [item for item in personas if item["id"] not in set(order)]
+            merged = head + tail
+            locked = next((item for item in merged if item.get("locked")), None)
+            if locked is not None and merged[0] is not locked:
+                raise StoreError("默认人物库必须排在第一位")
+            if [item["id"] for item in merged] == [item["id"] for item in personas]:
+                return {"changed": 0, "detail": {}}
+            self.data["personas"] = merged
+            for index, item in enumerate(merged):
+                item["order"] = index + 1
+            return {"changed": 1, "personas": [copy.deepcopy(item) for item in merged],
+                    "detail": {"ids": [item["id"] for item in merged]}}
+
+        return self._mutate(op, user=user, revision=revision, action="persona_reorder")
+
+    def set_video_persona(self, ids, persona: str, *, user: str = "",
+                          revision: int | None = None) -> dict:
+        """把一批视频挪到指定人物库（上传时选错人、或后期归库用）。"""
+        wanted = _clean_ids(ids)
+        if not _clean_persona_id(persona):
+            raise StoreError("目标人物不存在")
+
+        def op() -> dict:
+            target = _clean_persona_id(persona)
+            if self._persona_locked(target) is None:
+                raise StoreError(f"人物不存在：{persona}")
+            updated: list[dict] = []
+            skipped: list[str] = []
+            now = time.time()
+            for template_id in wanted:
+                row = self._by_id.get(template_id)
+                if row is None:
+                    skipped.append(template_id)
+                    continue
+                if row.get("persona") == target:
+                    continue
+                row["persona"] = target
+                row["touched_at"] = now
+                row["touched_by"] = str(user or "")
+                updated.append(copy.deepcopy(row))
+            if not updated and skipped and len(skipped) == len(wanted):
+                raise NotFound(f"视频不存在：{skipped[0]}")
+            return {"changed": len(updated), "updated": updated, "skipped": skipped,
+                    "detail": {"ids": wanted, "persona": target, "affected": len(updated)}}
+
+        return self._mutate(op, user=user, revision=revision, action="set_persona")
+
     def _unique_name_locked(self, name: str) -> str:
         """同一份清单里文件名必须唯一：重名自动加 -2、-3（COS 对象名另带随机后缀）。"""
         taken = {str(row.get("name") or "").casefold() for row in self.data["videos"]}
@@ -673,9 +916,23 @@ class TemplateStore:
                     numbers.append(int(stem))
         return max(numbers, default=0) + 1
 
+    def _next_persona_number_locked(self, persona: str) -> int:
+        """按 B-0001 / B-0002 里的序号顺延；兼容 B-0012-2 这种重名后缀。"""
+        pattern = re.compile(rf"^{re.escape(persona)}-(\d+)(?:-\d+)?$", re.IGNORECASE)
+        numbers: list[int] = []
+        for row in self.data["videos"]:
+            if row.get("persona") != persona:
+                continue
+            for raw in (row.get("name"), row.get("relative_path"), row.get("original_name")):
+                match = pattern.match(Path(str(raw or "")).stem)
+                if match:
+                    numbers.append(int(match.group(1)))
+        return max(numbers, default=0) + 1
+
     def add_video(self, *, name: str, tags, size_mb=0.0, size_bytes=0, duration=None,
                   fingerprint: str = "", uploaded: bool = True,
                   source_dir: str = "网页上传", auto_number: bool = False,
+                  persona: str | None = None, original_name: str = "",
                   user: str = "", revision: int | None = None) -> dict:
         """网页上传成功后登记一条新视频（编号自动顺延，重名自动改名）。
 
@@ -692,8 +949,19 @@ class TemplateStore:
             unknown = [label for label in labels if label not in known]
             if unknown:
                 raise StoreError(f"标签不存在：{unknown[0]}")
-            if auto_number:
-                suffix = Path(raw_name).suffix.lower() or ".mp4"
+            persona_id = _clean_persona_id(persona) or str(
+                self.data["project"].get("default_persona") or "A")
+            entry = self._persona_locked(persona_id)
+            if entry is None:
+                raise StoreError(f"人物不存在：{persona}")
+            if not entry["active"]:
+                raise StoreError(f"人物「{entry['name']}」已停用，不能往里上传")
+            suffix = Path(raw_name).suffix.lower() or ".mp4"
+            if persona_id != "A":
+                # 新人物库一律按「人物-序号」自动编号（B-0001 起），上传时的 auto_number 不生效
+                sequence = self._next_persona_number_locked(persona_id)
+                filename = self._unique_name_locked(f"{persona_id}-{sequence:04d}{suffix}")
+            elif auto_number:
                 filename = self._unique_name_locked(f"{self._next_movie_number_locked():04d}{suffix}")
             else:
                 filename = self._unique_name_locked(raw_name)
@@ -712,7 +980,8 @@ class TemplateStore:
                 "fingerprint": fingerprint, "tags": labels, "uploaded": uploaded,
                 "deprecated": False, "missing": False, "changed": False,
                 "source_dir": source_dir, "uploaded_at": now, "touched_at": now,
-                "touched_by": str(user or ""),
+                "touched_by": str(user or ""), "persona": persona_id,
+                "original_name": str(original_name or "") or raw_name,
             })
             videos.append(row)
             videos.sort(key=lambda item: (not item["id"].isdigit(),
@@ -724,7 +993,7 @@ class TemplateStore:
                 "updated": [copy.deepcopy(row)],
                 "row": copy.deepcopy(row),
                 "renamed": filename != raw_name,
-                "detail": {"id": template_id, "name": filename, "tags": labels,
+                "detail": {"id": template_id, "name": filename, "tags": labels, "persona": persona_id,
                            "renamed_from": raw_name if filename != raw_name else ""},
             }
 
@@ -1064,6 +1333,7 @@ class TemplateStore:
             "detail": detail or {},
             "library": self.library(),
             "project": copy.deepcopy(self.data.get("project") or {}),
+            "personas": copy.deepcopy(self.data.get("personas") or []),
             "videos": copy.deepcopy(self.data.get("videos") or []),
         }
 
@@ -1194,6 +1464,10 @@ class TemplateStore:
         if not target_order:
             target_order = list(TAG_CATEGORIES)
         target_categories = normalize_tag_categories(target_tags, raw_categories, allowed=target_order)
+        snapshot_personas = snapshot.get("personas")
+        # schema 3 的老版本没有人物表：保留当前人物，只回滚视频/标签（别把 B/C 库弄丢）
+        target_personas = (_normalize_personas(snapshot_personas)
+                           if isinstance(snapshot_personas, list) and snapshot_personas else None)
 
         def op() -> dict:
             # 先备份当前状态（与回滚同一次持锁，避免中间被别的进程插队）
@@ -1206,8 +1480,23 @@ class TemplateStore:
                                     "categories": target_categories,
                                     "category_order": target_order}
             self.data["videos"] = videos
+            if target_personas is not None:
+                self.data["personas"] = copy.deepcopy(target_personas)
+                known_personas = {item["id"] for item in target_personas}
+                fallback = next((item["id"] for item in target_personas if item["active"]),
+                                target_personas[0]["id"])
+                for row in self.data["videos"]:
+                    if row.get("persona") not in known_personas:
+                        row["persona"] = fallback
             if isinstance(snapshot.get("project"), dict) and snapshot["project"]:
                 self.data["project"] = copy.deepcopy(snapshot["project"])
+            # 人物表与默认库对齐：默认库必须存在且启用，否则回落到第一个启用的人物
+            project = self.data.setdefault("project", {})
+            personas_now = self.data.get("personas") or []
+            known_now = {item["id"] for item in personas_now}
+            if _clean_persona_id(project.get("default_persona")) not in known_now:
+                active = [item["id"] for item in personas_now if item["active"]]
+                project["default_persona"] = (active or list(known_now) or ["A"])[0]
             return {
                 "changed": max(1, len(videos)),
                 "updated": [],
@@ -1281,6 +1570,8 @@ class TemplateStore:
                     continue
                 keep = copy.deepcopy(old)
                 for key, value in row.items():
+                    if key == "persona":
+                        continue  # 人物归属只在网页管：xlsx 没有这一列，导入不许把 B/C 库挪回 A
                     if key in ("uploaded_at", "touched_at"):
                         continue  # 时间戳只在清单明确给出时覆盖，避免导入把上传时间抹成 0
                     if value in ("", None, 0, 0.0) and keep.get(key) not in ("", None, 0, 0.0):
@@ -1377,5 +1668,6 @@ class TemplateStore:
         project["tag_categories"] = library["categories"]
         project["category_order"] = library.get("category_order") or list(TAG_CATEGORIES)
         project["videos"] = videos
+        project["personas"] = copy.deepcopy(self.data.get("personas") or [])
         project.setdefault("roots", sorted({row["source_dir"] for row in videos if row["source_dir"]}))
         return project

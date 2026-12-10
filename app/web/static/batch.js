@@ -61,6 +61,8 @@
     // 每页条数由 candCapacity() 实测写入（列数 × 行数，保底 CAND_PAGE_MIN），页面尺寸变了就重算
     candPageSize: CAND_PAGE_MIN, candObserver: null,
     tagFilters: {}, tagExcludes: {}, tagPanelOpen: false, formOpen: true,
+    // 人物库：建批次时选定并整批冻结（batch.persona）。新建表单里可切，建好只能换批次。
+    persona: '',
     previewId: '', resizeRaf: 0,
     itemFilter: 'all', itemLimit: ITEM_PAGE, itemsSignature: '',
     busy: false, pollTimer: null, activeJob: null,
@@ -436,6 +438,8 @@
     show('batch-step-c', locked);
     show('batch-step-d', locked);
     setFormFrozen(!creating);
+    renderBatchPersona();
+    renderBatchPersonaNote();
     setBatchFormOpen(creating ? true : b.formOpen);
     updateExitButton();
     if (creating) {
@@ -456,6 +460,52 @@
     // 面板刚显隐完，等一帧再量高度（候选区高度跟着页头/步骤条/工具条的实际高度走），
     // 顺带核一遍每页条数：面板从隐藏变可见时网格才第一次有真实高度
     queueCandLayout();
+  }
+
+  /* ---------- 人物库（大批量） ----------
+     后端把人物库存成 batch.persona，建批次那一刻冻结（候选、提示词、模板快照都只对它负责）。
+     草稿态也不允许换人物——候选是按库下发的，换库等于换整批素材；要换只能新建批次。
+     表单里没建批次时可以切，切完清掉候选缓存并回到「还没拉候选」的状态。 */
+  function renderBatchPersona() {
+    const box = $('batch-persona');
+    const hint = $('batch-persona-hint');
+    if (!box) return;
+    if (!window.PersonaUI || !PersonaUI.isEnabled()) {
+      box.classList.add('hidden');
+      if (hint) hint.classList.add('hidden');
+      return;
+    }
+    const frozenId = txt(b.current && b.current.persona);
+    const creating = b.mode === 'new' && !b.current;
+    const value = frozenId || b.persona || PersonaUI.current();
+    box.classList.remove('hidden');
+    if (hint) {
+      hint.classList.remove('hidden');
+      hint.textContent = frozenId
+        ? `本批人物库已冻结为 ${PersonaUI.chipLabel(frozenId)}；要换人物请新建批次。`
+        : '一个批次只能属于一个人物库；建好后整批冻结，换人物请新建批次。';
+    }
+    PersonaUI.render(box, {
+      value,
+      disabled: !creating,
+      disabledHint: '批次已建好，人物库整批冻结；要换人物请新建批次。',
+      onChange: (id) => {
+        b.persona = id;
+        b.candTotal = 0; b.candReady = 0;
+        resetCandidates();
+        renderBatchPersona();
+      },
+    });
+  }
+
+  /* 步骤 2 工具条上的「本批人物库」标识：看一眼就知道这批是 A 还是 B 的素材。 */
+  function renderBatchPersonaNote() {
+    const note = $('batch-persona-note');
+    if (!note) return;
+    const pid = txt(b.current && b.current.persona);
+    const visible = !!pid && !!window.PersonaUI && PersonaUI.isEnabled();
+    note.classList.toggle('hidden', !visible);
+    if (visible) note.textContent = `人物库 ${PersonaUI.chipLabel(pid)}`;
   }
 
   /* ---------- 退出批次（界面导航，不动服务端数据） ----------
@@ -688,6 +738,11 @@
     if (!promptBody) { showBatchError('提示词不能为空，请选择模板或填写内容。'); return; }
     if (promptBody.length > 4000) { showBatchError('提示词最多 4000 个字符。'); return; }
 
+    // 人物库：一个批次只能一个人（后端也校验），建批次时冻结进 batch.persona。
+    const persona = b.persona || (window.PersonaUI ? PersonaUI.current() : '');
+    if (window.PersonaUI && PersonaUI.isEnabled() && !persona) {
+      showBatchError('请先选择人物库（一个新批次只能属于一个人物库）。'); return;
+    }
     const tags = App.collectTagSlots('batch-tags');
     if (!tags.top) { showBatchError('请填写「上衣」款号（云端归档路径按它命名）。'); return; }
     const btn = $('batch-create-btn');
@@ -705,11 +760,12 @@
       }
       const ids = upload.uploadIds;
       btn.textContent = '正在创建批次…';
-      const payload = { batch_no: batchNo, category, title, tags, prompt_id: promptId, prompt: promptBody, resolution, model: $('batch-model').value, duration: BATCH_DURATION_PARAM, duration_mode: $('batch-duration').value || 'adaptive', audio: !!($('batch-audio') && $('batch-audio').checked), upload_ids: ids, upload_id: ids[0] };
+      const payload = { batch_no: batchNo, category, title, tags, prompt_id: promptId, prompt: promptBody, resolution, model: $('batch-model').value, duration: BATCH_DURATION_PARAM, duration_mode: $('batch-duration').value || 'adaptive', audio: !!($('batch-audio') && $('batch-audio').checked), upload_ids: ids, upload_id: ids[0], persona };
       const data = await api('/api/batches', { method: 'POST', body: JSON.stringify(payload) });
       if (!data.batch || !data.batch.id) throw new Error('服务端没有返回批次信息，请刷新后重试。');
       Slots.resetSlots(b.slots);          // 上传用的 object URL 用完即释放
       b.current = data.batch;
+      b.persona = txt(data.batch.persona) || persona;
       b.mode = 'view';
       b.formOpen = false;   // 建好就收起冻结的设置，直接看候选
       resetCandidates();
@@ -2796,6 +2852,8 @@
   function newBatch() {
     b.mode = 'new';
     b.current = null;
+    // 新建默认跟随操作人员在小批量页/上次选中的人物库；建好后冻结进批次。
+    b.persona = window.PersonaUI ? PersonaUI.current() : '';
     b.formOpen = true;    // 新建时必须填表
     b.items = [];
     resetCandidates();
