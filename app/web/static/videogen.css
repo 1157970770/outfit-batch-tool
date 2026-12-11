@@ -269,6 +269,29 @@
   font-size: 12px;
 }
 
+/* 参考音频改从音源库选（2026-12-11）：下拉 + 加入 / 试听，不再有文件选择框 */
+.vg-audio-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vg-audio-pick select {
+  flex: 1;
+  min-width: 0;
+}
+
+.vg-file-play {
+  color: var(--blue);
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.vg-file-play:hover {
+  text-decoration: underline;
+}
+
 .vg-switches {
   display: flex;
   flex-wrap: wrap;
@@ -322,6 +345,52 @@
 .vg-tasks {
   display: grid;
   gap: 12px;
+}
+
+/* 记录分「生产中 / 历史」两组（2026-12-11） */
+.vg-group {
+  display: grid;
+  gap: 10px;
+}
+
+.vg-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.vg-group-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-2);
+}
+
+.vg-group.is-active .vg-group-head h3 {
+  color: var(--ink);
+}
+
+.vg-group.is-active .vg-group-head h3::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #16a34a;
+  vertical-align: middle;
+}
+
+.vg-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 4px;
+}
+
+.vg-more {
+  font-size: 12px;
 }
 
 .vg-task {

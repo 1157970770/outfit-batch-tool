@@ -3,8 +3,9 @@
    ------------------------------------------------------------
    · 选项（模式 / 分辨率 / 比例 / 时长 / 上限）全部来自
      /api/bootstrap 的 service.videogen，前端不复制官方规则。
-   · 参考图走 /api/uploads（拿 upload_id）；参考视频 / 音频
-     走 /api/videogen/upload（原始字节流，单文件最大 100MB）。
+   · 参考图走 /api/uploads（拿 upload_id）；参考视频走 /api/videogen/upload
+     （原始字节流，单文件最大 100MB）；参考音频不再现场上传，改为从
+     「参考音源库」（/api/audio-refs，由管理页维护）里挑（2026-12-11）。
    · 生成在服务端独立队列里跑，这里只轮询记录；离开页面不影响出片。
    ============================================================ */
 (function () {
@@ -22,8 +23,11 @@
     options: null,
     images: [],   // { upload_id, name, preview, size_mb }
     videos: [],   // { upload_id, name, size_mb, duration }
-    audios: [],   // { upload_id, name, size_mb }
+    audios: [],   // { ref_id, name, size_mb, url }   ← 音源库条目
+    audioRefs: [],// 音源库列表（/api/audio-refs）
+    audioRefsLoaded: false,
     tasks: [],
+    historyShown: 8,
     timer: null,
     uploading: 0,
     submitting: false,
@@ -459,6 +463,14 @@
       row.append(el('span', 'vg-file-name', `${kind === 'video' ? '视频' : '音频'}${index + 1} · ${item.name || ''}`));
       const meta = [item.duration ? `${Number(item.duration).toFixed(1)}s` : '', fmtSize(item.size_mb)].filter(Boolean).join(' · ');
       if (meta) row.append(el('span', 'vg-file-meta', meta));
+      if (kind === 'audio' && item.url) {
+        // 音源库条目自带现签 URL：列表里直接试听，不必先跑一遍生成。
+        const play = el('a', 'vg-file-play', '试听');
+        play.href = item.url;
+        play.target = '_blank';
+        play.rel = 'noopener noreferrer';
+        row.append(play);
+      }
       const remove = el('button', 'vg-file-drop', '移除');
       remove.type = 'button';
       remove.addEventListener('click', () => {
@@ -531,6 +543,91 @@
     }
   }
 
+  // ------------------------------------------------------------ 参考音源库
+  // 参考音频不再现场上传（2026-12-11）：统一从「管理 → 参考音源库」维护的
+  // 公共素材里挑，任务里只存 ref_id，Key/名称由服务端现查。
+
+  async function loadAudioRefs(force) {
+    if (state.audioRefsLoaded && !force) return;
+    const appState = window.OutfitApp && window.OutfitApp.state;
+    const cached = appState && appState.service && appState.service.audio_refs;
+    if (Array.isArray(cached)) {
+      state.audioRefs = cached;
+      state.audioRefsLoaded = true;
+      renderAudioOptions();
+      return;
+    }
+    try {
+      const data = await api('/api/audio-refs');
+      state.audioRefs = (data && data.items) || [];
+      state.audioRefsLoaded = true;
+    } catch (err) {
+      $('vg-audio-hint').textContent = (err && err.message) || '音源库读取失败，请刷新页面重试。';
+    }
+    renderAudioOptions();
+  }
+
+  function renderAudioOptions() {
+    const select = $('vg-audio-select');
+    const add = $('vg-audio-add');
+    if (!select) return;
+    const chosen = new Set(state.audios.map((item) => item.ref_id));
+    select.replaceChildren();
+    if (!state.audioRefs.length) {
+      select.append(new Option('音源库还没有音频', ''));
+      if (add) add.disabled = true;
+      $('vg-audio-hint').textContent = '音源库为空：请管理员到「管理 → 参考音源库」上传，再回来选。';
+      return;
+    }
+    if (add) add.disabled = false;
+    $('vg-audio-hint').textContent = `共 ${state.audioRefs.length} 段可选；选好后点「加入」。`;
+    select.append(new Option('选择音源…', ''));
+    state.audioRefs.forEach((item) => {
+      const taken = chosen.has(item.id);
+      const label = `${item.name || item.filename || item.id}${taken ? '（已加入）' : ''}`;
+      const option = new Option(label, item.id);
+      option.disabled = taken;
+      select.append(option);
+    });
+  }
+
+  function addLibraryAudio() {
+    const select = $('vg-audio-select');
+    const refId = select && select.value;
+    if (!refId) { showError('先在音源库里选一段音频，再点「加入」。'); return; }
+    const item = state.audioRefs.find((row) => row.id === refId);
+    if (!item) { showError('所选音源已不存在，请刷新页面后重选。'); return; }
+    const max = Number(limits().max_audios) || 5;
+    if (state.audios.length >= max) { showError(`参考音频最多 ${max} 段，先移除再添加。`); return; }
+    if (state.audios.some((row) => row.ref_id === refId)) { showError('这段音源已经在列表里了。'); return; }
+    showError('');
+    state.audios.push({
+      ref_id: item.id,
+      name: item.name || item.filename || '',
+      size_mb: Number(item.size || 0) / 1024 / 1024,
+      url: item.url || '',
+    });
+    select.value = '';
+    renderAudioOptions();
+    renderRefFiles('audio');
+  }
+
+  function playAudioRef() {
+    const select = $('vg-audio-select');
+    const refId = select && select.value;
+    if (!refId) { showError('先在音源库里选一段音频再试听。'); return; }
+    const item = state.audioRefs.find((row) => row.id === refId);
+    const player = $('vg-audio-player');
+    if (!item || !item.url || !player) {
+      showError('这段音源暂时没有可播放的地址（多半是未启用 COS）。');
+      return;
+    }
+    player.src = item.url;
+    player.classList.remove('hidden');
+    const playing = player.play();
+    if (playing && playing.catch) playing.catch(() => showError('浏览器拦截了播放，请再点一次「试听」。'));
+  }
+
   // ------------------------------------------------------------ 提交
 
   function updateCount() {
@@ -576,7 +673,9 @@
       watermark: $('vg-watermark').checked,
       upload_ids: state.images.map((item) => item.upload_id),
       video_ids: state.videos.map((item) => item.upload_id),
-      audio_ids: state.audios.map((item) => item.upload_id),
+      // 参考音频统一走音源库：只传 ref_id，服务端现查 Key 并拷进任务目录，
+      // 避免客户端伪造 COS 路径（2026-12-11）。
+      audio_ref_ids: state.audios.map((item) => item.ref_id),
     };
 
     state.submitting = true;
@@ -612,6 +711,7 @@
     renderImages();
     renderRefFiles('video');
     renderRefFiles('audio');
+    renderAudioOptions();
     updateCount();
     syncMode();
     showError('');
@@ -624,17 +724,50 @@
     return spec ? spec.label : (value || '');
   }
 
+  // 记录分区（2026-12-11）：进行中的排最上面单独一组，已结束的归「历史」，
+  // 历史默认只铺最近几条，剩下的点「展开更早」再放出来。
+  function renderTaskGroup(title, shown, total) {
+    const box = el('section', 'vg-group');
+    const head = el('div', 'vg-group-head');
+    head.append(el('h3', '', title));
+    head.append(el('span', 'muted', `${total} 条`));
+    box.append(head);
+    shown.forEach((task) => box.append(renderTask(task)));
+    return box;
+  }
+
   function renderTasks() {
     const host = $('vg-tasks');
     if (!host) return;
     host.replaceChildren();
     const tasks = state.tasks || [];
     $('vg-empty').classList.toggle('hidden', tasks.length > 0);
-    const activeCount = tasks.filter((task) => task.active).length;
-    $('vg-status').textContent = activeCount
-      ? `${activeCount} 个任务进行中，每 ${POLL_MS / 1000} 秒刷新`
+    const active = tasks.filter((task) => task.active);
+    const history = tasks.filter((task) => !task.active);
+    $('vg-status').textContent = active.length
+      ? `${active.length} 个进行中 · 共 ${tasks.length} 条`
       : (tasks.length ? `共 ${tasks.length} 条记录` : '');
-    tasks.forEach((task) => host.append(renderTask(task)));
+    if (active.length) {
+      const box = renderTaskGroup('生产中', active, active.length);
+      box.classList.add('is-active');
+      host.append(box);
+    }
+    if (history.length) {
+      const shown = history.slice(0, state.historyShown);
+      host.append(renderTaskGroup('历史', shown, history.length));
+      const rest = history.length - shown.length;
+      if (rest > 0) {
+        const more = el('button', 'quiet vg-more', `展开更早的 ${rest} 条`);
+        more.type = 'button';
+        more.addEventListener('click', () => {
+          state.historyShown += 20;
+          renderTasks();
+        });
+        const wrap = el('div', 'vg-more-wrap');
+        wrap.append(more);
+        host.append(wrap);
+      }
+    }
   }
 
   function renderTask(task) {
@@ -802,10 +935,9 @@
       addRefFiles(event.target.files, 'video');
       event.target.value = '';
     });
-    $('vg-audios').addEventListener('change', (event) => {
-      addRefFiles(event.target.files, 'audio');
-      event.target.value = '';
-    });
+    // 参考音频：从音源库「选 + 加入」，不再有文件选择框。
+    if ($('vg-audio-add')) $('vg-audio-add').addEventListener('click', addLibraryAudio);
+    if ($('vg-audio-play')) $('vg-audio-play').addEventListener('click', playAudioRef);
 
     const drop = document.querySelector('.vg-drop');
     if (drop) {
@@ -881,6 +1013,7 @@
     bind();
     ensureOptions();
     normalizeLayout();
+    loadAudioRefs();
     if (!state.tasks.length) updateCount();
     refresh();
   }

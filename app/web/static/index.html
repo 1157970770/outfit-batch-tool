@@ -812,9 +812,14 @@
                 <div id="vg-video-list" class="vg-file-list"></div>
               </div>
               <div class="vg-field">
-                <span class="vg-label">参考音频 <span class="muted">（<span id="vg-audio-limit">≤5 段</span>）</span></span>
-                <label class="quiet vg-upload-btn" for="vg-audios">+ 添加音频</label>
-                <input id="vg-audios" class="vg-file-input" type="file" multiple accept=".wav,.mp3,audio/wav,audio/mpeg" aria-label="选择参考音频">
+                <span class="vg-label">参考音频 <span class="muted">（<span id="vg-audio-limit">≤5 段</span>；从音源库里选）</span></span>
+                <div class="vg-audio-pick">
+                  <select id="vg-audio-select" aria-label="选择音源库里的参考音频"><option value="">音源库加载中…</option></select>
+                  <button id="vg-audio-add" class="quiet btn-sm" type="button">加入</button>
+                  <button id="vg-audio-play" class="quiet btn-sm" type="button" title="试听当前选择的音源">试听</button>
+                </div>
+                <small id="vg-audio-hint" class="muted">音源库为空时，请管理员到「管理 → 参考音源库」上传。</small>
+                <audio id="vg-audio-player" class="hidden" preload="none"></audio>
                 <div id="vg-audio-list" class="vg-file-list"></div>
               </div>
             </div>

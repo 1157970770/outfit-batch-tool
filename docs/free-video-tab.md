@@ -14,8 +14,8 @@
 | tab | `自由视频`（`index.html`，`data-view="videogen-view"`，排在「生图」后、`画布` 前；所有登录用户可见） |
 | 前端 | `app/web/static/videogen.js`（`window.VideoGenUI = { enter, refresh, leave }`）+ `videogen.css` |
 | 入口 | 首次点 tab 时由 `app.js::switchView` 调 `VideoGenUI.enter()`；`restoreView` 白名单含 `videogen-view` |
-| 左栏 | 模型（Wan 3.0 / HappyWan）/ 提示词 / 反向提示词 / 参考图（两级上限，页面上传 ≤50）/ 参考视频（≤5 或 ≤10）/ 参考音频（≤5 或 ≤10）/ 模式·分辨率·比例 / 时长（数字输入）·条数·种子 / 配音·扩写·水印 |
-| 右栏 | 生成记录：状态徽标、进度、参考素材缩略、分镜视频网格（可直接播放/下载）、取消与删除 |
+| 左栏 | 模型（Wan 3.0 / HappyWan）/ 提示词 / 反向提示词 / 参考图（两级上限，页面上传 ≤50）/ 参考视频（≤5 或 ≤10）/ 参考音频（**从音源库选**，≤5 或 ≤10）/ 模式·分辨率·比例 / 时长（数字输入）·条数·种子 / 配音·扩写·水印 |
+| 右栏 | 生成记录分**「生产中」与「历史」两组**（生产中带绿点、置顶；历史默认铺最近 8 条，可「展开更早」）：状态徽标、进度、参考素材缩略、分镜视频网格（可直接播放/下载）、取消与删除 |
 | 轮询 | 4 秒一次，仅在本页可见且存在进行中任务时轮询，切走即停 |
 
 三种典型用法：
@@ -30,7 +30,7 @@
 | --- | --- | --- |
 | GET | `/api/videogen/tasks?limit=40` | 任务列表（普通账号只看自己，admin 可看全部）；`{ ok, items[], configured, reason }` |
 | GET | `/api/videogen/tasks/<id>` | 单个任务详情 |
-| POST | `/api/videogen/tasks` | 建任务，JSON：`model, prompt, negative_prompt, mode, resolution, ratio, duration, count, seed, audio, prompt_extend, watermark, upload_ids[], video_ids[], audio_ids[]` → 201 |
+| POST | `/api/videogen/tasks` | 建任务，JSON：`model, prompt, negative_prompt, mode, resolution, ratio, duration, count, seed, audio, prompt_extend, watermark, upload_ids[], video_ids[], audio_ref_ids[], audio_ids[]` → 201 |
 | POST | `/api/videogen/upload` | **原始字节流**上传参考视频/音频：`X-Kind: video\|audio`、`X-File-Name`（URL 编码）、body 为文件本身 → `{ ok, upload_id, kind, name, size_mb, duration? }` |
 | GET | `/api/videogen/tasks/<id>/videos/<n>` | 第 n 条成品（支持 Range；`?download=1` 变附件） |
 | GET | `/api/videogen/tasks/<id>/refs/<kind>/<n>` | 参考素材回看（kind ∈ image/video/audio） |
@@ -40,6 +40,21 @@
 参考图不走上表的上传接口，直接复用 `POST /api/uploads`（JSON + base64，格式/20MB 校验在那边）；
 建任务时只传 `upload_ids`。任务创建后图片会**复制**进 `web-data/videogen/files/<id>/image<n>.<ext>`，
 uploads 目录后续被删也不影响复现。
+
+### 2.7 记录分区与「参考音频从音源库选」（2026-12-11）
+
+- **记录页分区**：`renderTasks()` 把任务按 `active` 拆成两组——`生产中`（排队中/生成中，绿点、置顶）
+  与 `历史`（已完成/失败/已取消）。历史默认只铺最近 8 条，剩余给一个
+  「展开更早的 N 条」按钮（每次 +20），避免记录多了整页刷屏。状态文案改成「N 个进行中 · 共 M 条」。
+- **参考音频不再现场上传**：左栏的音频区从 `<input type=file>` 换成
+  「从音源库下拉选 → 加入」，与「管理 → 参考音源库」共用同一份素材（上游 `app/web/audio_refs.py`）。
+  前端 `GET /api/audio-refs` 拿列表（含现签试听 URL），加入后只记 `id`；提交时传 `audio_ref_ids`。
+- 服务端 `VideoGenManager._resolve_audio_ref()` 现查清单拿到 COS Key，`_copy_audio_ref()`
+  把对象读出来写进任务目录 `audio<n>.<ext>`，再走原来的「本地文件 → COS → `audioUrls`」链路——
+  **客户端不能自己拼 COS 路径**。旧字段 `audio_ids`（直传 upload_id）保留兼容，两者可混用，
+  序号按「直传在前、音源库在后」连续编号；总数仍受每个模型的参考音频上限约束。
+- 音源不存在 → 404「所选参考音源已不存在，请刷新页面后重选。」；音源库未启用（无 COS）→ 503。
+- 任务详情里音源库来源的音频 ref 多带一个 `ref_id`，其余字段与直传一致。
 
 ### 2.5 双模型（wan3.0 / HappyWan）
 
@@ -145,10 +160,11 @@ uploads 目录后续被删也不影响复现。
 ## 7. 测试
 
 ```bash
-python tests/test_videogen.py     # 离线、不花钱：11 组用例，桩掉 WanClient / uploader / 下载
+python tests/test_videogen.py     # 离线、不花钱：13 组用例，桩掉 WanClient / uploader / 下载
 python tests/run_all.py           # 全套（含本 tab）
 ```
 
 覆盖：bootstrap 选项（含双模型能力）、文生视频、图生视频、参考视频编辑（含音频）、
+参考音频从音源库选（现取关键值拷入 + 音源不存在 404）、
 HappyWan（45 秒 / wire 字段映射 / 忽略种子与反向提示词）、Range/下载/素材回看、
 参数校验 400、owner 隔离与 admin 全量、401、取消、删除。

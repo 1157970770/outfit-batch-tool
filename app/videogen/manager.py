@@ -29,6 +29,7 @@ from app import config as appconfig
 from app import media as media_mod
 from app.core import download_file
 from app.runtime import build_storages
+from app.storage import StorageError
 from app.wan_api import (TaskCanceled, TaskExpired, WaitStopped, WaitTimeout,
                          WanClient, WanConfig, WanError, estimate_cost,
                          global_small_inflight)
@@ -58,12 +59,21 @@ def _iso_now() -> str:
     return now_text()
 
 
+def _audio_suffix(item: dict) -> str:
+    """音源库条目 → 任务目录里的扩展名（COS Key 上带着 .mp3 / .wav）。"""
+    suffix = Path(str(item.get("key") or "")).suffix.lower()
+    return suffix if suffix in (".mp3", ".wav") else ".mp3"
+
+
 class VideoGenManager:
     """任务落盘 + 守护线程；接口风格对齐 ImageGenManager。"""
 
     def __init__(self, settings, *, root: str | Path | None = None,
-                 client_factory=None, downloader=None):
+                 client_factory=None, downloader=None, audio_refs=None):
         self.settings = settings
+        # 参考音源库（app.web.audio_refs.AudioRefStore）：本 tab 的「参考音频」
+        # 从库里挑，不再让用户现场上传（2026-12-11）。由 WebApplication 注入。
+        self.audio_refs = audio_refs
         self.data_dir = Path(settings.data_dir)
         self.root = Path(root) if root else self.data_dir / "videogen"
         self.tasks_dir = self.root / "tasks"
@@ -254,17 +264,50 @@ class VideoGenManager:
         meta["path"] = str(path)
         return meta
 
+    # ---------------------------------------------------------- 参考音源库
+    def _resolve_audio_ref(self, ref_id: str) -> dict:
+        """从前端传来的 id 查音源库条目：Key/名称一律服务端现查，不信客户端。"""
+        if self.audio_refs is None:
+            raise VideoGenError("参考音源库未启用，请联系管理员检查 COS 配置。", 503)
+        item = self.audio_refs.get(str(ref_id or ""))
+        if item is None:
+            raise VideoGenError("所选参考音源已不存在，请刷新页面后重选。", 404)
+        return item
+
+    def _copy_audio_ref(self, item: dict, dest: Path) -> None:
+        store = self.audio_refs.store() if self.audio_refs is not None else None
+        if store is None:
+            raise VideoGenError("参考音频需要开启 COS（音源库文件存在云端）。", 503)
+        try:
+            stream = store.read_stream(str(item.get("key") or ""))
+            try:
+                data = stream.read()
+            finally:
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    close()
+        except StorageError as exc:
+            raise VideoGenError(f"读取参考音源失败：{exc}", 502) from exc
+        if not data:
+            raise VideoGenError("参考音源文件是空的，请在音源库里重新上传。", 502)
+        dest.write_bytes(data)
+
     # -------------------------------------------------------------- 创建任务
     def create_task(self, user: dict, payload: dict, images: list[dict]) -> dict:
         if not self.configured:
             raise VideoGenError(self.unconfigured_reason(), 503)
         video_ids = self._id_list(payload.get("video_ids"), "参考视频")
         audio_ids = self._id_list(payload.get("audio_ids"), "参考音频")
+        # 参考音频两种来源（2026-12-11）：音源库 `audio_ref_ids`（页面默认）与
+        # 直传 `audio_ids`（接口兼容保留）。两者都落进任务目录的 audio<n>，下游一致。
+        audio_ref_ids = self._id_list(payload.get("audio_ref_ids"), "参考音源")
         videos = [self._resolve_upload(item, user, "video") for item in video_ids]
         audios = [self._resolve_upload(item, user, "audio") for item in audio_ids]
+        audio_lib = [self._resolve_audio_ref(item) for item in audio_ref_ids]
         images = list(images or [])
         fields = validate_request(payload, image_count=len(images),
-                                  video_metas=videos, audio_count=len(audios))
+                                  video_metas=videos,
+                                  audio_count=len(audios) + len(audio_lib))
 
         task_id = uuid.uuid4().hex
         task_dir = self._task_dir(task_id)
@@ -301,6 +344,18 @@ class VideoGenManager:
                 refs["audios"].append({
                     "index": index, "file": dest_name, "name": meta.get("name") or src.name,
                     "size_mb": meta.get("size_mb"),
+                })
+            # 音源库来的参考音频：把云端对象拷进任务目录（≤15MB），
+            # 之后与直传的音频走同一条「本地文件 → COS → audioUrls」链路。
+            base = len(audios)
+            for index, item in enumerate(audio_lib, base + 1):
+                dest_name = f"audio{index}{_audio_suffix(item)}"
+                self._copy_audio_ref(item, task_dir / dest_name)
+                refs["audios"].append({
+                    "index": index, "file": dest_name,
+                    "name": str(item.get("name") or ""),
+                    "size_mb": round(int(item.get("size") or 0) / 1024 / 1024, 3),
+                    "ref_id": str(item.get("id") or ""),
                 })
         except Exception:
             shutil.rmtree(task_dir, ignore_errors=True)
@@ -507,7 +562,7 @@ class VideoGenManager:
             items = []
             for ref in record.get("refs", {}).get(kind) or []:
                 index = int(ref.get("index") or 0)
-                items.append({
+                entry = {
                     "index": index,
                     "name": ref.get("name") or "",
                     "size_mb": ref.get("size_mb"),
@@ -515,7 +570,11 @@ class VideoGenManager:
                     "width": ref.get("width"),
                     "height": ref.get("height"),
                     "url": f"/api/videogen/tasks/{task_id}/refs/{kind}/{index}",
-                })
+                }
+                if ref.get("ref_id"):
+                    # 音源库来的参考音频带来源 id，前端可显示「取自音源库」
+                    entry["ref_id"] = str(ref["ref_id"])
+                items.append(entry)
             out[kind] = items
         return out
 

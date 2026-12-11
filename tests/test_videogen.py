@@ -28,7 +28,9 @@ from PIL import Image  # noqa: E402
 from test_batches import (body, build_manifest, build_rows, build_settings,  # noqa: E402
                           call, start_server, write_workbook)
 from app import media as media_mod  # noqa: E402
+from app.storage import StorageConfig, open_storage  # noqa: E402
 from app.videogen import manager as manager_mod  # noqa: E402
+from app.web.audio_refs import AudioRefStore  # noqa: E402
 from app.wan_api import SubmitResult, TaskResult, WaitStopped, to_wire_body  # noqa: E402
 from app.web.server import WebApplication  # noqa: E402
 
@@ -290,6 +292,42 @@ def main() -> int:
         assert wire["audioUrls"] == ["https://cos.example/audio1.mp3"], wire
         assert edit_task["status"] == "已完成", edit_task
         print("  ✓ 参考视频编辑：视频/音频原始上传 → edit + adaptive + 时长自动")
+
+        # 4c. 参考音频改从音源库选（2026-12-11）：任务只存 ref_id，服务端现查 Key、
+        #     拷进任务目录再解析成 URL；客户端不能自己拼 COS 路径。
+        lib_store = open_storage(StorageConfig(provider="local", root=str(tmp / "library")))
+        refs = AudioRefStore(data_dir, lambda: lib_store)
+        item = refs.add(b"RIFF....WAVE", "voice.wav", name="人声样本", owner="alice")
+        app.audio_refs = refs
+        app.videogen.audio_refs = refs
+
+        code, _, raw = call(alice, base, "/api/audio-refs")
+        assert code == 200, (code, raw)
+        listed = body(raw)["items"]
+        assert listed and listed[0]["id"] == item["id"], listed
+
+        code, _, raw = call(alice, base, "/api/videogen/tasks", "POST", {
+            "prompt": "用音频1里的声音说这句台词", "mode": "reference",
+            "duration": -1, "count": 1, "audio": True,
+            "audio_ref_ids": [item["id"]],
+        })
+        assert code == 201, (code, raw)
+        lib_task = body(raw)["task"]
+        assert lib_task["refs"]["audios"][0]["ref_id"] == item["id"], lib_task["refs"]
+        lib_task = wait_done(alice, base, lib_task["id"])
+        assert lib_task["status"] == "已完成", lib_task
+        copied = data_dir / "videogen" / "files" / lib_task["id"] / "audio1.wav"
+        assert copied.is_file() and copied.read_bytes() == b"RIFF....WAVE", copied
+        wire = rec.bodies[-1]
+        assert wire["audioUrls"] == ["https://cos.example/audio1.wav"], wire
+        print("  ✓ 参考音频：从音源库选段 → 服务端现取关键值拷入 → 解析成 URL")
+
+        code, _, raw = call(alice, base, "/api/videogen/tasks", "POST", {
+            "prompt": "x", "mode": "reference", "duration": 5, "count": 1,
+            "audio_ref_ids": ["0123456789ab"],
+        })
+        assert code == 404, (code, raw)
+        print("  ✓ 参考音频：音源不存在 → 404，不落任务")
 
         # 4b. HappyWan：同一接口换模型；45 秒、忽略种子/反向提示词，wire 用 reference_task_type
         code, _, raw = call(alice, base, "/api/videogen/tasks", "POST", {

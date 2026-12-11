@@ -273,12 +273,13 @@ class WebApplication:
         self.archive_zip = ArchiveZipManager(settings.data_dir)
         # 「批次整批下载 ZIP」：同一套「建任务 + 后台打包 + 轮询进度」，但读的是本机成片。
         self.batch_zip = BatchZipManager(settings.data_dir)
-        # 自由视频 tab（通用 wan3.0 生产）：独立的落盘目录与队列，不读模板清单、
-        # 不占 job 槽位；参考素材（视频/音频）需要 COS，图片可走 Base64。
-        self.videogen = VideoGenManager(settings)
-        # 参考音源库（管理页上传、小批量选择）：音频本体进 COS 成品桶，
+        # 参考音源库（管理页上传、小批量 / 自由视频选择）：音频本体进 COS 成品桶，
         # 清单落 <data_dir>/audio_refs.json；COS 关掉时上传/选择直接不可用。
         self.audio_refs = AudioRefStore(settings.data_dir, self.output_store)
+        # 自由视频 tab（通用 wan3.0 生产）：独立的落盘目录与队列，不读模板清单、
+        # 不占 job 槽位；参考素材（视频/音频）需要 COS，图片可走 Base64。
+        # 参考音频从音源库挑（2026-12-11），所以先把 audio_refs 建好再注入。
+        self.videogen = VideoGenManager(settings, audio_refs=self.audio_refs)
 
     def resolve_upload(self, upload_id: str, owner: str) -> dict | None:
         """按 upload_id 取上传元数据；归属不符或文件已丢失返回 None。"""
