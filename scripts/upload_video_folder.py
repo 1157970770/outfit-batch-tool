@@ -68,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tags", default="适合秋冬", help="默认标签，多个用逗号分隔")
     parser.add_argument("--base", default=r"D:\批量视频任务运行区", help="目标实例根目录（默认生产运行区）")
     parser.add_argument("--source-dir", default="", help="清单里的 source_dir，默认取子目录名")
+    parser.add_argument("--persona", default="", help="人物库 ID（A/B/C…），默认按真源 default_persona")
     parser.add_argument("--limit", type=int, default=0, help="只处理前 N 个（调试用）")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不传不写")
     parser.add_argument("--user", default="batch-upload", help="清单里记录的 touched_by")
@@ -89,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{folder} 下没有 mp4/mov")
         return 2
     total_mb = sum(p.stat().st_size for p in files) / 1024 / 1024
-    print(f"待上传 {len(files)} 个视频，合计 {total_mb:.1f} MB；标签 {tags}")
+    print(f"待上传 {len(files)} 个视频，合计 {total_mb:.1f} MB；标签 {tags}；人物 {args.persona or '(默认)'}")
 
     from app.media import validate_video
     from app.storage import file_fingerprint
@@ -150,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
                                          size_bytes=size_bytes, duration=duration,
                                          fingerprint=fingerprint, uploaded=True,
                                          source_dir=source_dir, auto_number=True,
+                                         persona=(args.persona or None),
                                          user=args.user)
             except Exception:
                 try:
@@ -165,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
                 "relative_path": str(row.get("name") or path.name),
                 "size_mb": size_mb, "fingerprint": fingerprint, "duration": duration,
                 "key": key, "url": "", "source": "script-upload",
+                "persona": str(row.get("persona") or "A"),
             })
             _write_overlay(_overlay_path(data_dir), overlay)
             ok += 1
