@@ -106,6 +106,14 @@ def _model_payload(model_key: str) -> dict:
         "label": label,
         "hint": hint,
         "durations": _duration_items(model_key),
+        # 时长输入框（2026-12-11）：前端改用数字输入，这里下发范围 / 默认值；
+        # -1 仍保留「自动时长」语义（视频编辑智能时长 / HappyWan 模型决定）。
+        "duration": {
+            "min": spec["min_duration"],
+            "max": spec["max_duration"],
+            "default": 5,
+            "auto_value": -1,
+        },
         "limits": {
             "max_count": MAX_COUNT,
             # 上传/选择按 50 放行（两个模型都能选到这个数）；官方真实上限见 max_images_official。

@@ -14,7 +14,7 @@
 | tab | `自由视频`（`index.html`，`data-view="videogen-view"`，排在「生图」后、`画布` 前；所有登录用户可见） |
 | 前端 | `app/web/static/videogen.js`（`window.VideoGenUI = { enter, refresh, leave }`）+ `videogen.css` |
 | 入口 | 首次点 tab 时由 `app.js::switchView` 调 `VideoGenUI.enter()`；`restoreView` 白名单含 `videogen-view` |
-| 左栏 | 模型（Wan 3.0 / HappyWan）/ 提示词 / 反向提示词 / 参考图（两级上限，页面上传 ≤50）/ 参考视频（≤5 或 ≤10）/ 参考音频（≤5 或 ≤10）/ 模式·分辨率·比例 / 时长·条数·种子 / 配音·扩写·水印 |
+| 左栏 | 模型（Wan 3.0 / HappyWan）/ 提示词 / 反向提示词 / 参考图（两级上限，页面上传 ≤50）/ 参考视频（≤5 或 ≤10）/ 参考音频（≤5 或 ≤10）/ 模式·分辨率·比例 / 时长（数字输入）·条数·种子 / 配音·扩写·水印 |
 | 右栏 | 生成记录：状态徽标、进度、参考素材缩略、分镜视频网格（可直接播放/下载）、取消与删除 |
 | 轮询 | 4 秒一次，仅在本页可见且存在进行中任务时轮询，切走即停 |
 
@@ -44,8 +44,9 @@ uploads 目录后续被删也不影响复现。
 ### 2.5 双模型（wan3.0 / HappyWan）
 
 两个模型**共用同一个端点、同一把 Key**，`POST /api/videogen/tasks` 里用 `model` 选择；
-不传则回落到 `server/config.json` 的 `wan.model`（认不出时用 `wan3.0-video`）。每个模型的下拉项、
-时长列表、上限与「支持哪些开关」都由 `GET /api/bootstrap` 的 `service.videogen.models[]` 下发，
+不传则回落到 `server/config.json` 的 `wan.model`（认不出时用 `wan3.0-video`）。每个模型的时长范围
+（`duration.min/max/default`，2026-12-11 起前端改为数字输入，可直接填任意整数秒）、上限与
+「支持哪些开关」都由 `GET /api/bootstrap` 的 `service.videogen.models[]` 下发，
 前端不复制规则。
 
 | | `wan3.0-video`（Wan 3.0） | `happywan`（HappyWan） |
@@ -53,7 +54,7 @@ uploads 目录后续被删也不影响复现。
 | 参考图 | 官方 ≤10 张（本页可上传 **50** 张，超出由 API 拒绝） | 官方 ≤50 张（本页同样按 50 放行） |
 | 参考视频 | ≤5 段，单段 1–15 秒、总 ≤15 秒 | ≤10 段，单段 1–45 秒、总 ≤45 秒 |
 | 参考音频 | ≤5 段 | ≤10 段 |
-| 输出时长 | 2–30 秒或 `-1` | 2–45 秒或 `-1`（编辑固定 `-1`） |
+| 输出时长 | 2–30 秒的任意整数或 `-1` | 2–45 秒的任意整数或 `-1`（编辑固定 `-1`） |
 | 输入+输出总时长 | ≤30 秒 | 不叠加校验 |
 | 提示词上限 | 20000 | 25000 |
 | `seed` | 支持 | **不支持**（请求里会被忽略，前端置灰） |

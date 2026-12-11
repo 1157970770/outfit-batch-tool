@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="/static/tag.css?v=20261104d">
   <link rel="stylesheet" href="/static/ps.css?v=20261109b">
   <link rel="stylesheet" href="/static/imagegen.css?v=20261109c">
-  <link rel="stylesheet" href="/static/videogen.css?v=20261208h">
+  <link rel="stylesheet" href="/static/videogen.css?v=20261211a">
   <link rel="stylesheet" href="/static/canvas/canvas.css?v=20261109t">
   <link rel="stylesheet" href="/static/studio.css?v=20261114c">
   <link rel="stylesheet" href="/static/styleboard.css?v=20261116a">
@@ -26,7 +26,7 @@
   <script defer src="/static/tag.js?v=20261210a"></script>
   <script defer src="/static/ps.js?v=20261109d"></script>
   <script defer src="/static/imagegen.js?v=20261109e"></script>
-  <script defer src="/static/videogen.js?v=20261208i"></script>
+  <script defer src="/static/videogen.js?v=20261211a"></script>
   <script defer src="/static/styleboard.js?v=20261116a"></script>
   <script defer src="/static/canvas/canvas.js?v=20261109t"></script>
   <script defer src="/static/modern.js?v=20261114f"></script>
@@ -825,7 +825,7 @@
               <label class="vg-field"><span class="vg-label">画面比例</span><select id="vg-ratio"></select></label>
             </div>
             <div class="vg-grid vg-grid-3">
-              <label class="vg-field"><span class="vg-label">时长</span><select id="vg-duration"></select></label>
+              <label class="vg-field"><span class="vg-label">时长（秒）</span><input id="vg-duration" type="number" min="2" max="30" step="1" value="5" inputmode="numeric" title="填整数；-1 表示自动时长（视频编辑智能时长）" /><span id="vg-duration-hint" class="vg-note"></span></label>
               <label class="vg-field"><span class="vg-label">生成条数</span><select id="vg-count"></select></label>
               <label class="vg-field"><span class="vg-label">种子 <span class="muted">（留空随机）</span></span><input id="vg-seed" type="number" min="-1" max="2147483647" step="1" placeholder="随机"></label>
             </div>

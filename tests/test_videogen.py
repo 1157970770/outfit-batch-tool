@@ -194,6 +194,10 @@ def main() -> int:
         happy = next(item for item in options["models"] if item["value"] == "happywan")
         assert happy["supports"] == {"seed": False, "negative_prompt": False, "prompt_extend": False}, happy
         assert 45 in [item["value"] for item in happy["durations"]], happy["durations"]
+        # 时长改数字输入（2026-12-11）：范围/默认值由服务端下发，前端不再写死选项
+        assert happy["duration"] == {"min": 2, "max": 45, "default": 5, "auto_value": -1}, happy["duration"]
+        wan0 = next(item for item in options["models"] if item["value"] == "wan3.0-video")
+        assert wan0["duration"] == {"min": 2, "max": 30, "default": 5, "auto_value": -1}, wan0["duration"]
         assert happy["limits"]["max_images"] == 50 and happy["limits"]["prompt_limit"] == 25000, happy
         # 上传放开到 50（2026-12-08）：wan3.0 官方只有 10 张，但页面不再提前拦 10 张
         wan = next(item for item in options["models"] if item["value"] == "wan3.0-video")
@@ -323,6 +327,27 @@ def main() -> int:
             "dashscope", "wan3.0-video")
         assert wan_wire["parameters"]["seed"] == 7 and wan_wire["parameters"]["prompt_extend"] is True, wan_wire
         print("  ✓ HappyWan：45 秒 / 无种子与反向提示词 / reference_task_type 映射")
+
+        # 4c. 时长改数字输入（2026-12-11）：非下拉档位的整数也应被接受
+        code, _, raw = call(alice, base, "/api/videogen/tasks", "POST", {
+            "prompt": "一只橘猫在窗台上伸懒腰", "model": "wan3.0-video",
+            "mode": "reference", "resolution": "720P", "ratio": "16:9",
+            "duration": 12, "count": 1,
+        })
+        assert code == 201, (code, raw)
+        wan12 = body(raw)["task"]
+        assert wan12["duration"] == 12, wan12
+        assert wait_done(alice, base, wan12["id"])["status"] == "已完成"
+        code, _, raw = call(alice, base, "/api/videogen/tasks", "POST", {
+            "prompt": "一只橘猫在窗台上伸懒腰", "model": "happywan",
+            "mode": "reference", "resolution": "720P", "ratio": "16:9",
+            "duration": 22, "count": 1,
+        })
+        assert code == 201, (code, raw)
+        hw22 = body(raw)["task"]
+        assert hw22["duration"] == 22, hw22
+        assert wait_done(alice, base, hw22["id"])["status"] == "已完成"
+        print("  ✓ 数字时长：12 / 22 秒这类任意整数不再受下拉档位限制")
 
         # 5. 取片：inline 给 <video>，download=1 是附件；参考素材也能回看
         shot_url = edit_task["shots"][0]["url"]

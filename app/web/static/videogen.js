@@ -27,6 +27,7 @@
     timer: null,
     uploading: 0,
     submitting: false,
+    durationBeforeLock: 5,
   };
 
   // ------------------------------------------------------------ 小工具
@@ -169,7 +170,7 @@
     ratio.replaceChildren();
     (options.ratios || []).forEach((item) => ratio.append(new Option(item.label || item.value, item.value)));
 
-    fillModelDurations();
+    fillDurationInput();
 
     const maxCount = Math.max(1, Math.min(8, Number(limits().max_count) || 4));
     const count = $('vg-count');
@@ -181,9 +182,7 @@
     if (defaults.resolution) resolution.value = defaults.resolution;
     if (defaults.ratio) ratio.value = defaults.ratio;
     const duration = $('vg-duration');
-    if (defaults.duration != null && Array.from(duration.options).some((item) => item.value === String(defaults.duration))) {
-      duration.value = String(defaults.duration);
-    }
+    if (duration && defaults.duration != null) duration.value = String(defaults.duration);
     count.value = String(defaults.count || 1);
     $('vg-audio').checked = !!defaults.audio;
     $('vg-prompt-extend').checked = defaults.prompt_extend !== false;
@@ -199,14 +198,78 @@
     syncMode();
   }
 
-  // 时长下拉随模型变化：wan3.0 是 5/7/10/15，HappyWan 是 5/10/15/30/45。
-  function fillModelDurations() {
-    const host = $('vg-duration');
-    if (!host) return;
+  // 时长范围（2026-12-11）：由服务端按模型下发，前端只做数字输入 + 夹取，
+  // 不再维护「每模型有哪些选项」的写死列表。
+  function durationSpec() {
     const spec = modelSpec() || {};
-    const items = spec.durations || (state.options && state.options.durations) || [];
-    host.replaceChildren();
-    items.forEach((item) => host.append(new Option(item.label || `${item.value} 秒`, String(item.value))));
+    const info = spec.duration || {};
+    // 服务端还没下发 duration（旧进程未重启）时按模型官方上限兜底；
+    // 正常情况一律以 models[].duration 为准。
+    const fallbackMax = spec.value === 'happywan' ? 45 : 30;
+    return {
+      min: Number(info.min) || 2,
+      max: Number(info.max) || fallbackMax,
+      def: Number(info.default) || 5,
+      auto: info.auto_value == null ? -1 : Number(info.auto_value),
+    };
+  }
+
+  // 数字输入框随模型切换：更新 min/max、夹取旧值、刷新提示文案。
+  function fillDurationInput() {
+    const input = $('vg-duration');
+    if (!input) return;
+    const range = durationSpec();
+    input.min = String(range.min);
+    input.max = String(range.max);
+    input.step = '1';
+    const happywan = (modelSpec() || {}).value === 'happywan';
+    const hint = $('vg-duration-hint');
+    if (hint) {
+      hint.textContent = happywan
+        ? `可填 ${range.min}–${range.max} 的整数；-1 = 自动（模型决定时长）`
+        : `可填 ${range.min}–${range.max} 的整数；-1 = 自动（视频编辑智能时长）`;
+    }
+    let value = Number(input.value);
+    if (!Number.isFinite(value) || value === 0) value = range.def;
+    if (value !== range.auto) value = Math.min(Math.max(value, range.min), range.max);
+    input.value = String(value);
+    applyDurationUi();
+  }
+
+  // HappyWan 视频编辑固定自动时长（官方要求 -1），其它情况允许手动填。
+  function applyDurationUi() {
+    const input = $('vg-duration');
+    if (!input) return;
+    const happywan = (modelSpec() || {}).value === 'happywan';
+    const mode = ($('vg-mode') || {}).value;
+    const editing = mode === 'edit' || (mode === 'auto' && state.videos.length > 0);
+    if (happywan && editing) {
+      if (!input.disabled) state.durationBeforeLock = Number(input.value);
+      input.value = String(durationSpec().auto);
+      input.disabled = true;
+      input.title = 'HappyWan 视频编辑固定智能时长';
+      if ($('vg-duration-hint')) $('vg-duration-hint').textContent = 'HappyWan 视频编辑固定智能时长（-1）';
+    } else {
+      input.disabled = false;
+      input.title = '';
+      if (input.value === String(durationSpec().auto) && state.durationBeforeLock) {
+        input.value = String(state.durationBeforeLock);
+      }
+    }
+  }
+
+  // 提交前把输入框读成整数；空值用默认值，越界直接拦下。
+  function readDuration() {
+    const input = $('vg-duration');
+    const range = durationSpec();
+    const text = input ? String(input.value).trim() : '';
+    const value = text === '' ? range.def : Number(text);
+    if (!Number.isInteger(value)) throw new Error('时长需要填写整数。');
+    if (value === range.auto) return value;
+    if (value < range.min || value > range.max) {
+      throw new Error(`时长需在 ${range.min}–${range.max} 秒之间；-1 表示自动时长。`);
+    }
+    return value;
   }
 
   // 模型能力映射到控件：不支持的能力直接禁用/清空，避免用户白填。
@@ -266,11 +329,7 @@
   }
 
   function onModelChange() {
-    fillModelDurations();
-    const duration = $('vg-duration');
-    if (duration && Array.from(duration.options).some((item) => item.value === '5')) {
-      duration.value = '5';
-    }
+    fillDurationInput();
     applyModelUi();
     syncMode();
   }
@@ -309,16 +368,7 @@
     if (!editing && ratio.value === 'adaptive') ratio.value = '16:9';
     if (happywan && editing) ratio.value = 'adaptive';
 
-    if (duration) {
-      if (happywan && editing) {
-        if (Array.from(duration.options).some((item) => item.value === '-1')) duration.value = '-1';
-        duration.disabled = true;
-        duration.title = 'HappyWan 视频编辑固定智能时长';
-      } else {
-        duration.disabled = false;
-        duration.title = '';
-      }
-    }
+    if (duration) applyDurationUi();
 
     const spec = ((state.options || {}).modes || []).find((item) => item.value === choice);
     $('vg-hint').textContent = state.options && state.options.configured
@@ -502,6 +552,14 @@
       return;
     }
 
+    let durationValue;
+    try {
+      durationValue = readDuration();
+    } catch (err) {
+      showError(err && err.message ? err.message : '时长填写不正确。');
+      return;
+    }
+
     const seedText = $('vg-seed').value.trim();
     const payload = {
       model: $('vg-model').value,
@@ -510,7 +568,7 @@
       mode: $('vg-mode').value,
       resolution: $('vg-resolution').value,
       ratio: $('vg-ratio').value,
-      duration: Number($('vg-duration').value),
+      duration: durationValue,
       count: Number($('vg-count').value) || 1,
       seed: supports('seed') && seedText !== '' ? Number(seedText) : null,
       audio: $('vg-audio').checked,
