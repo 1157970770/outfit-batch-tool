@@ -78,6 +78,9 @@ OUTPUT_SECONDS = 7.0
 DEFAULT_TEMPLATE_SECONDS = 1.45
 
 _TERMINAL_JOB = {"succeeded", "partial", "failed", "canceled", "interrupted"}
+# 启动阶段就失败的任务：records 一条都没建（图片没传完 / 签名失败 / 提交前异常），
+# 但模板清单提交时就定了。这类任务在明细里必须给出行，否则「1 个任务、0 条记录」等于隐形。
+_PHANTOM_JOB_STATES = frozenset({"failed", "canceled", "interrupted"})
 _RECORD_DONE = {"success"}
 # 记录里这些状态算「没跑成但也没花掉」：条目回 pending，可以再排一次。
 _RECORD_UNTOUCHED = {"pending", "skipped"}
@@ -118,6 +121,37 @@ def _waiting_templates(job: dict) -> list[dict]:
         return out
     # 老任务/被裁过的 job 可能只剩 template_ids（没有名字），同样要给出行。
     return [{"id": str(tid), "name": ""} for tid in (job.get("template_ids") or []) if str(tid)]
+
+
+def _startup_failed_templates(job: dict) -> list[dict]:
+    """启动阶段就失败的任务：records 是空的，但模板清单提交时就定下了。
+
+    历史页的明细行只从 records 生成，这类任务原来在明细里一行都没有：卡片上写着
+    「1 个任务」，点开却是「0 条记录」，使用者看到的就是「任务不见了」（2026-12-12
+    wuzhihao 那次：图片上传 COS 时 TLS 被掐断，一条云端任务都没提交）。
+    这里把提交时的模板清单还原成「失败」行，带上失败原因，让它有名字、有原因、能重跑。
+
+    只认终态失败（failed / canceled / interrupted）：running 却空 records 是异常态，
+    交给明细原样显示，不臆造条目——与 _waiting_templates 的边界一致。
+    """
+    status_now = str(job.get("status") or "")
+    if job.get("records") or status_now not in _PHANTOM_JOB_STATES:
+        return []
+    status = "canceled" if status_now == "canceled" else "failed"
+    message = _redact(str(job.get("message") or ""))[:300]
+    if not message:
+        message = ("任务在开始生成前被取消，没有产生任何记录。" if status == "canceled"
+                   else "任务在开始生成前就失败了，没有产生任何记录。")
+    out: list[dict] = []
+    for tpl in job.get("templates") or []:
+        if isinstance(tpl, dict) and str(tpl.get("id") or ""):
+            out.append({"id": str(tpl.get("id")), "name": str(tpl.get("name") or ""),
+                        "status": status, "message": message})
+    if out:
+        return out
+    # 被裁过的 job 可能只剩 template_ids：同样给出行，名字留给调用方兜底。
+    return [{"id": str(tid), "name": "", "status": status, "message": message}
+            for tid in (job.get("template_ids") or []) if str(tid)]
 
 
 def _day_key(ts) -> str:
@@ -1829,6 +1863,8 @@ class BatchManager:
                     # 它同时算进 total / unfinished：任务提交时就定了要出这几条，
                     # 不显示的话「4 个任务、0 条记录」会让人以为任务丢了。
                     "waiting": 0,
+                    # 启动阶段就失败、一条记录都没建的条目数（明细里同样是占位行）。
+                    "startup_failed": 0,
                     "first_at": None, "last_at": None, "owners": set(), "sig": [],
                     # 按来源计数：历史页要能只显示大批量，也要能把「未分组」里的试跑挑出来。
                     "small_jobs": 0, "big_jobs": 0,
@@ -1872,6 +1908,14 @@ class BatchManager:
                     slot["waiting"] += len(waiting)
                     slot["total"] += len(waiting)
                     slot["unfinished"] += len(waiting)
+                # 启动阶段就失败的任务（图片没传完 / 签名失败）：records 是空的，明细里
+                # 同样一行都没有。它们提交时已定下几条、必然没产出，算进 total + 失败侧，
+                # 卡片才不是「0 条记录」——与 history_items 的占位行严格一一对应。
+                startup_failed = _startup_failed_templates(job)
+                if startup_failed:
+                    slot["startup_failed"] += len(startup_failed)
+                    slot["total"] += len(startup_failed)
+                    slot["failed"] += len(startup_failed)
             rows = []
             for key, slot in groups.items():
                 is_day_group = key.startswith(DAY_KEY + ":")
@@ -1903,6 +1947,8 @@ class BatchManager:
                     "job_count": slot["job_count"], "total": slot["total"],
                     "success": slot["success"], "failed": slot["failed"],
                     "unfinished": slot["unfinished"], "waiting": slot["waiting"],
+                    # 其中「启动阶段就失败、一条记录没建」的条目数（明细里是带原因的占位行）。
+                    "startup_failed": slot["startup_failed"],
                     # 有几轮是勾选重跑（0 表示全是正常分批生产）
                     "rerun_runs": rerun_runs,
                     "state_sig": hashlib.md5("|".join(sorted(slot["sig"])).encode("utf-8")).hexdigest()[:12],
@@ -2153,6 +2199,44 @@ class BatchManager:
                         "job_status": str(job.get("status") or ""),
                         "status": "queued",
                         "waiting": True,
+                        "seconds": None,
+                        "download_url": "",
+                        "archive_warning": "",
+                        "verify_warn": "",
+                    })
+                # 启动阶段就失败的任务（图片上传/签名阶段异常）：records 一条都没建，
+                # 但模板清单提交时就定了。补成「失败」行并带上原因，否则历史页里
+                # 这个任务整体隐形——卡片上写着「1 个任务」，点开是 0 条记录。
+                # startup_failed=True 让前端不要摆下载/对比按钮，只给「重跑」（重跑会
+                # 退化成整单重新提交，见 JobManager.retry_failed 的空记录分支）。
+                for tpl in _startup_failed_templates(job):
+                    own_run = run_no_by_job.get(str(job.get("id")), 0)
+                    tpl_runs = sorted(set(run_nos_by_template.get(tpl["id"]) or (
+                        [own_run] if own_run else [])))
+                    row_kind = run_kind_by_no.get(own_run, "produce")
+                    rows.append({
+                        "job_id": str(job.get("id")),
+                        "template_id": tpl["id"],
+                        "record_id": "",
+                        "run_no": own_run,
+                        "run_nos": tpl_runs,
+                        "run_total": len(runs),
+                        "run_kind": row_kind,
+                        "rerun_nos": [no for no in tpl_runs
+                                      if run_kind_by_no.get(no) == "rerun"],
+                        "rerun_of": (next((no for no in tpl_runs if no < own_run), 0)
+                                     if row_kind == "rerun" else 0),
+                        "run_prompt_changed": False,
+                        "image_url": image_url,
+                        "template_name": tpl["name"] or names.get(tpl["id"], ""),
+                        "owner": str(job_owner or ""),
+                        "created_at": job.get("created_at") or 0,
+                        "batch_no": row_batch_no,
+                        "job_status": str(job.get("status") or ""),
+                        "status": tpl["status"],
+                        "waiting": False,
+                        "startup_failed": True,
+                        "error": tpl["message"],
                         "seconds": None,
                         "download_url": "",
                         "archive_warning": "",

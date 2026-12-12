@@ -939,6 +939,20 @@
       root.append(btn);
     }
     const failedCount = (job.records || []).filter(r => ['failed','invalid','expired','canceled','unknown','timeout','skipped'].includes(r.status)).length;
+    // 启动阶段就失败的任务（0 条记录：图片没传完 / 任务起不来）：没有「失败的 N 条」可点，
+    // 但模板清单提交时就定了，整单重新提交才是对的操作；不然详情面板只剩一句日志。
+    if (!(job.records || []).length && ['failed','canceled','interrupted'].includes(job.status)
+        && (Array.isArray(job.templates) ? job.templates : []).length) {
+      const again = document.createElement('button'); again.className = 'quiet';
+      again.textContent = '重新提交整个任务';
+      again.title = '这次任务在开始生成前就中断了，云端没有提交任何任务（不计费）。按原模板清单、原图、原提示词重新提交一次。';
+      again.addEventListener('click', async () => {
+        const n = job.templates.length;
+        if (!confirm(`这个任务在启动阶段就断了，云端没有提交任何任务（不计费）。\n按原清单（${n} 条）整单重新提交？会重新生成并重新计费。`)) return;
+        try { const data = await api(`/api/jobs/${job.id}/retry`, { method: 'POST', body: '{}' }); toast('已按原清单重新提交。'); await refreshJobs(data.job.id); } catch (err) { toast(err.message); }
+      });
+      root.append(again);
+    }
     if (failedCount && ['partial','failed','canceled'].includes(job.status)) { const retry = document.createElement('button'); retry.className = 'quiet'; retry.textContent = `只重试失败的 ${failedCount} 条`; retry.title = dlCount ? `其中 ${dlCount} 条是「云端已出片、只是下载失败」：重试会二次计费，请先「复查补下载」` : timeoutCount ? '其中含等待超时的条目：建议先「复查补下载」，直接重试会二次计费' : ''; retry.addEventListener('click', async () => { const warn = timeoutCount ? `\n\n注意：其中 ${timeoutCount} 条是等待超时/下载失败——云端可能已出片并计费，直接重试会二次提交。\n建议先点「复查补下载」。` : ''; const skip = dlCount ? `\n其中 ${dlCount} 条「云端已出片、只是下载失败」会被跳过。` : ''; if (!confirm(`只重试失败的 ${failedCount} 条？${warn}${skip}`)) return; try { const data = await api(`/api/jobs/${job.id}/retry`, { method: 'POST', body: '{}' }); const skipped = Number(data.skipped_download_failed) || 0; toast(skipped ? `已重新排队；${skipped} 条「云端已出片、只是下载失败」已跳过（请点「复查补下载」）。` : '失败项已重新排队。'); await refreshJobs(data.job.id); } catch (err) { toast(err.message); } }); root.append(retry); }
     const list = document.createElement('div'); list.className = 'record-list';
     // 单条记录定位（历史页「任务详情」）：同一批里各条共用一个 job，靠 template/record id 认出点的是哪条。

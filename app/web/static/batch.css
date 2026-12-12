@@ -340,6 +340,8 @@
 .batch-more .quiet{min-height:28px;padding:3px 10px;font-size:11px}
 /* done 条目的质量提示（verify_warn）：是提示，不是失败，状态徽标仍是 done */
 .history-record-info .history-verify-warn{color:var(--amber)}
+/* 启动阶段就失败的条目：错误原因单起一行，红一点但别喧宾夺主 */
+.history-record-info .history-startup-error{display:block;margin-top:2px;color:var(--red)}
 
 /* ---------- 条目 / 分组用状态徽标 ---------- */
 .status.batch-draft{background:color-mix(in srgb,var(--muted) 12%,white);color:var(--muted)}

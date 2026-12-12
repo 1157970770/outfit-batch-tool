@@ -3337,8 +3337,12 @@
     const statusText = App.statusText || {};
     // 排队中的条目：records 还没建（job 还是 queued），状态写死「等待中」；
     // status 仍给 queued，好复用现成的琥珀色徽标。
+    // 启动阶段就失败的条目：一样没有记录，但原因是「图没传完 / 任务起不来」，
+    // 直说「启动失败」——写「失败」会被当成「云端出片失败」，排查方向完全相反。
     statusCell.append(el('span', `status ${status}`,
-      item.waiting ? '等待中' : (statusText[status] || status || '—')));
+      item.waiting ? '等待中' : (item.startup_failed ? '启动失败'
+        : (statusText[status] || status || '—'))));
+    if (item.startup_failed) statusCell.title = '任务在开始生成前就中断了，云端没有提交任何任务，不会计费';
     const infoCell = el('div', 'history-record-info');
     const parts = [];
     // 按账户拆出来的组标题已经写了账户，行内不再重复一遍。
@@ -3349,6 +3353,10 @@
     // 排队中的条目：点明「还没开始」，免得看见状态却不知道要等到什么时候。
     if (item.waiting) parts.push('还没开始生成，开始前可取消');
     if (parts.length) infoCell.append(el('small', null, parts.join(' · ')));
+    // 启动失败的条目：把任务级错误原样带出来（TLS 被掐 / 图片不存在 / 签名失败…）。
+    if (item.startup_failed && txt(item.error)) {
+      infoCell.append(el('small', 'history-startup-error', `原因：${txt(item.error)}`));
+    }
     // 这一条所在那一批换了提示词：同一批次里前后的视频可能不是同一段提示词生成的。
     if (item.run_prompt_changed) {
       const badge = el('span', 'history-run-badge', '提示词已改');
@@ -3362,9 +3370,11 @@
     const success = status === 'success' && txt(item.download_url);
     // 排队中的条目还没跑过：不摆「重跑」（会重复提交同一条），只留「任务详情」。
     if (txt(item.job_id) && !item.waiting) {
-      const rerun = el('button', 'quiet rerun-btn', '重跑');
+      const rerun = el('button', 'quiet rerun-btn', item.startup_failed ? '重新提交' : '重跑');
       rerun.type = 'button';
-      rerun.title = '把这条的图片、提示词和模板视频带入「小批量试跑」，修改后再提交';
+      rerun.title = item.startup_failed
+        ? '这次整条任务在启动阶段就中断了：按原模板清单、原图、原提示词整单重新提交（会重新计费）'
+        : '把这条的图片、提示词和模板视频带入「小批量试跑」，修改后再提交';
       rerun.addEventListener('click', () => rerunHistoryItem(item, rerun));
       actions.append(rerun);
     }

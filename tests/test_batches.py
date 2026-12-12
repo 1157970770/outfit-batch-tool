@@ -1332,6 +1332,54 @@ def main() -> int:
         print("  ✓ 视频模型：批次选 HappyWan → 批次/任务/下发请求体全程 happywan，"
               "编辑链路 duration=-1 跟随模板（不被批次 7 秒档覆盖）")
 
+        # ---------------- 6.10 启动阶段失败（records 为空）的任务：历史里必须看得见、能重跑
+        # 复现 2026-12-12 的 05298cfe7724：第 1 张图上传 COS 时 TLS 被对端掐断，
+        # 一条 records 都没建，历史明细逐条只剩 0 行——卡片写着「1 个任务」，点开什么都没有，
+        # 使用者看到的就是「任务不见了」。这里锁三件事：占位行 + 失败计数 + 整单重跑。
+        phantom_tpl = ready_ids[10]
+        code, _, created = call(alice, base2, "/api/jobs", "POST", {
+            "upload_id": upload_id, "selection": "selected", "template_id": phantom_tpl, "count": 1,
+            "prompt_id": prompt_id, "prompt": prompt_text, "resolution": "720P", "duration": -1,
+            "model": "wan3.0-video", "confirmed": True, "tags": {"top": "AW26-PHANTOM"}})
+        assert code == 201, (code, created)
+        phantom_id = body(created)["job"]["id"]
+        wait_job(alice, base2, phantom_id)
+        # 改造成「启动阶段就失败」：清空 records、置 failed、写上任务级错误（与 jobs.py 同口径）。
+        inner = app2.jobs.jobs[phantom_id]
+        with app2.jobs.lock:
+            inner["records"] = []
+            inner["status"] = "failed"
+            inner["message"] = ("任务启动失败：<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] "
+                                "EOF occurred in violation of protocol>")
+            app2.jobs._save(inner)
+        # 1) 明细：0 条记录也要有占位行，带模板号、失败态、可读原因
+        code, _, detail = call(alice, base2, "/api/history/groups/__ungrouped__?offset=0&limit=50&lane=small")
+        assert code == 200, (code, detail)
+        items = body(detail)["items"]
+        row = next((it for it in items if it["job_id"] == phantom_id), None)
+        assert row is not None, items
+        assert row["template_id"] == phantom_tpl, row
+        assert row["startup_failed"] is True and row["status"] == "failed", row
+        assert "UNEXPECTED_EOF" in (row.get("error") or ""), row
+        assert not row["record_id"] and not row["download_url"], row
+        # 2) 卡片计数：不再「0 条记录」，失败 +1，并且不能被当成「等待中」
+        code, _, groups = call(alice, base2, "/api/history/groups?lane=small")
+        cards = body(groups)["groups"]
+        card = next((r for r in cards if r["key"] == "__ungrouped__"), None)
+        assert card is not None, cards
+        assert card["failed"] == 1 and card["waiting"] == 0, card
+        assert card["total"] == card["success"] + card["failed"] + card["unfinished"], card
+        # 3) 重跑：0 记录任务 = 按原模板清单整单重新提交
+        code, _, retried = call(alice, base2, f"/api/jobs/{phantom_id}/retry", "POST", {})
+        assert code == 201, (code, retried)
+        new_job = body(retried)["job"]
+        assert new_job["id"] != phantom_id and new_job["total"] == 1, new_job
+        assert [t["id"] for t in (new_job.get("templates") or [])] == [phantom_tpl], new_job.get("templates")
+        wait_job(alice, base2, new_job["id"])
+        assert app2.jobs.jobs[new_job["id"]]["status"] == "succeeded", \
+            app2.jobs.jobs[new_job["id"]]["status"]
+        print("  ✓ 启动失败(0 记录)：明细有占位行+原因、卡片算失败、重跑=整单重新提交")
+
         print("OK 批次创建 → 候选 → 锁定 → 分批生产 → 历史分组 → 重启恢复 → 删除批次 全部通过")
         return 0
     finally:

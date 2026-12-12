@@ -1025,7 +1025,15 @@ class JobManager:
                         f"有 {unknown} 条提交结果未知（云端可能已创建任务并计费），"
                         "请先到控制台核对，确认没有重复后再新建任务"
                     )
-                raise ValueError("该任务没有可重试的失败项")
+                # 启动阶段就失败的任务（records 一条都没有：图片上传/签名阶段就异常中断）：
+                # 云端一条都没提交过，模板清单提交时就定了，所以「重试」= 按原清单整单重新提交。
+                # 不拦这一条等于把历史页里唯一看得见的重跑入口堵死（2026-12-12 05298cfe7724）。
+                if not source.get("records") and source.get("templates"):
+                    selected = [dict(t) for t in source.get("templates", []) if str(t.get("id") or "")]
+                    if not selected:
+                        raise ValueError("原任务没有可重试的模板，请重新选模板后新建任务")
+                else:
+                    raise ValueError("该任务没有可重试的失败项")
             slots = image_slots(source, self.root)
             if not slots:
                 raise ValueError("原任务没有可用的图片，请重新上传后新建任务")
