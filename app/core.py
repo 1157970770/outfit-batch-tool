@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 try:                      # 作为包导入（测试/界面）
-    from . import traffic
+    from . import net, traffic
     from .storage import Storage, file_fingerprint, object_key
     from .wan_api import (
         MAX_IMAGES, STATUS_CANCELED, STATUS_FAILED, STATUS_SUCCEEDED, STATUS_UNKNOWN,
@@ -40,6 +40,7 @@ try:                      # 作为包导入（测试/界面）
         resolve_body, resolve_image,
     )
 except ImportError:       # 直接 python3 app/core.py 时
+    import net  # type: ignore
     import traffic  # type: ignore
     from storage import Storage, file_fingerprint, object_key  # type: ignore
     from wan_api import (  # type: ignore
@@ -101,7 +102,7 @@ def load_manifest(source: str, timeout: int = 15) -> list[dict]:
     """source 可以是 https URL、本地文件路径。返回 [{id, url, key, duration}]。"""
     if source.startswith(("http://", "https://")):
         try:
-            with urllib.request.urlopen(source, timeout=timeout) as resp:
+            with net.urlopen(source, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8-sig")
         except (urllib.error.URLError, OSError) as exc:
             raise EngineError(f"模板清单下载失败：{exc}") from None
@@ -182,7 +183,7 @@ def download_file(url: str, dest: Path, attempts: int = DOWNLOAD_ATTEMPTS) -> No
                 tmp.unlink()
             req = urllib.request.Request(
                 url, headers={"User-Agent": "outfit-batch/1.0", "Accept": "*/*"})
-            with urllib.request.urlopen(req, timeout=600) as resp, open(tmp, "wb") as fh:
+            with net.urlopen(req, timeout=600) as resp, open(tmp, "wb") as fh:
                 shutil.copyfileobj(resp, fh)
             if tmp.stat().st_size <= 0:
                 raise OSError("下载到的文件是空的")

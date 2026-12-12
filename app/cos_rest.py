@@ -29,8 +29,10 @@ from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
 try:                      # 作为包导入
+    from . import net
     from .storage import StorageConfig, StorageError, StorageNetworkError, _with_retry
 except ImportError:       # 直接运行时
+    import net  # type: ignore
     from storage import (  # type: ignore
         StorageConfig, StorageError, StorageNetworkError, _with_retry,
     )
@@ -119,7 +121,7 @@ class CosRestClient:
         merged.update(headers or {})
         req = urllib.request.Request(url, data=data, method="PUT", headers=merged)
         try:
-            with urllib.request.urlopen(req, timeout=300) as resp:
+            with net.urlopen(req, timeout=300) as resp:
                 return str(resp.headers.get("ETag") or "")
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")[:400]
@@ -163,7 +165,7 @@ class CosRestClient:
             ),
         )
         try:
-            with urllib.request.urlopen(req, timeout=60):
+            with net.urlopen(req, timeout=60):
                 return
         except urllib.error.HTTPError as exc:
             message = exc.read().decode("utf-8", "replace")[:200]
@@ -193,7 +195,7 @@ class CosRestClient:
             url = f"https://{self.host}/?{query}&" + urllib.parse.urlencode(auth)
             req = urllib.request.Request(url, headers={"Host": self.host})
             try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
+                with net.urlopen(req, timeout=60) as resp:
                     root = ET.fromstring(resp.read())
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace")[:200]
@@ -238,13 +240,15 @@ class CosRestClient:
             headers=self._headers("delete", key),
         )
         try:
-            with urllib.request.urlopen(req, timeout=60):
+            with net.urlopen(req, timeout=60):
                 return
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return
             body = exc.read().decode("utf-8", "replace")[:300]
             raise StorageError(f"COS 删除 {key} 失败：HTTP {exc.code} {body}") from None
+        except urllib.error.URLError as exc:
+            raise StorageNetworkError(f"COS 删除 {key} 网络错误：{exc.reason}") from None
 
 
 class CosRestStorage:
@@ -295,7 +299,7 @@ class CosRestStorage:
         url = self.client.sign_url(key.lstrip("/"), 60)
         req = urllib.request.Request(url, headers={"Range": "bytes=0-0"})
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with net.urlopen(req, timeout=60) as resp:
                 headers = {k.lower(): v for k, v in resp.headers.items()}
                 content_range = headers.get("content-range", "")
                 size = 0
@@ -319,12 +323,19 @@ class CosRestStorage:
                 return None
             body = exc.read().decode("utf-8", "replace")[:300]
             raise StorageError(f"COS 读取 {key} 失败：HTTP {exc.code} {body}") from None
+        except urllib.error.URLError as exc:
+            # 2026-12-12：这里以前只捕 HTTPError，一次 TLS 抖动（请求被系统代理
+            # 掐断 → UNEXPECTED_EOF）就以裸 URLError 逃出去，日志里变成
+            # 「任务启动失败：<urlopen error … EOF …>」，整条任务连重试都没有。
+            # 现在转成 StorageNetworkError，由 exists/stat 外面的 _with_retry 退避重试。
+            raise StorageNetworkError(f"COS 读取 {key} 网络错误：{exc.reason}") from None
 
     def exists(self, key: str) -> bool:
-        return self._range_stat(key) is not None
+        # 查「对象在不在」是幂等动作，抖一次重试就好，不该让整条任务失败。
+        return _with_retry(lambda: self._range_stat(key), f"检查对象 {key}") is not None
 
     def stat(self, key: str) -> dict:
-        info = self._range_stat(key)
+        info = _with_retry(lambda: self._range_stat(key), f"读取对象信息 {key}")
         if info is None:
             raise StorageError(f"对象不存在：{key}")
         return info

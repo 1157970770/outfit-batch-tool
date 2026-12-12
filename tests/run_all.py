@@ -26,6 +26,7 @@ TESTS = ROOT / "tests"
 # 顺序有讲究：先底层（协议/存储/引擎），再网页，最后批次端到端。
 REQUIRED = [
     "test_wan_api",
+    "test_net_noproxy",
     "test_storage",
     "test_core",
     "test_media",

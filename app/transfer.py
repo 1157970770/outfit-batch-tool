@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+from app import net
 from app.storage import (
     Storage, StorageError, file_fingerprint, guess_content_type, object_key,
 )
@@ -76,7 +77,7 @@ def _request(url: str, method: str = "GET", timeout: int = 60) -> urllib.request
 def head_remote(url: str, timeout: int = 30) -> dict | None:
     """拿远端文件大小；服务端不支持 HEAD 时返回 None（不视为错误）。"""
     try:
-        with urllib.request.urlopen(_request(url, "HEAD", timeout), timeout=timeout) as resp:
+        with net.urlopen(_request(url, "HEAD", timeout), timeout=timeout) as resp:
             length = resp.headers.get("Content-Length")
             return {
                 "size": int(length) if length and length.isdigit() else None,
@@ -233,7 +234,7 @@ def _download(url: str, *, timeout: int,
     total = 0
     try:
         try:
-            resp = urllib.request.urlopen(_request(url, "GET", timeout), timeout=timeout)
+            resp = net.urlopen(_request(url, "GET", timeout), timeout=timeout)
         except urllib.error.HTTPError as exc:
             raise _classify_http_error(exc, url) from None
         except urllib.error.URLError as exc:

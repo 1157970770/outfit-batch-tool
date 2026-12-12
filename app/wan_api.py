@@ -34,6 +34,11 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+try:                      # 作为包导入
+    from . import net
+except ImportError:       # 直接运行 app/wan_api.py 时
+    import net  # type: ignore
+
 # ---------------------------------------------------------------------------
 # 常量
 # ---------------------------------------------------------------------------
@@ -824,7 +829,9 @@ def _request_json(method: str, url: str, api_key: str, payload: dict | None = No
 
     req = urllib.request.Request(url, data=data, headers=request_headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        # 走 net.urlopen：百炼在国内，不该被本机 Clash 的系统代理多转一跳
+        # （2026-12-12：代理掐断隧道会让提交拿到裸 TLS EOF，落 unknown 且可能已计费）。
+        with net.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace")
             status = int(getattr(resp, "status", 200) or 200)
     except urllib.error.HTTPError as exc:

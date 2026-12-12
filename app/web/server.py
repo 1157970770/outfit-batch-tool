@@ -27,6 +27,7 @@ from http.cookies import SimpleCookie
 
 from app import config as appconfig
 from app import depurple
+from app import net
 from app import traffic
 from app.imggen import ImageGenError, ImageGenManager
 from app.videogen import UPLOAD_IMAGE_CAP, VideoGenError, VideoGenManager
@@ -2813,7 +2814,7 @@ def make_handler(app: WebApplication):
                         headers["Range"] = self.headers["Range"]
                     req = urllib.request.Request(target, headers=headers)
                     try:
-                        return urllib.request.urlopen(req, timeout=30)
+                        return net.urlopen(req, timeout=30)
                     except urllib.error.HTTPError as exc:
                         return exc
 
@@ -2884,7 +2885,7 @@ def make_handler(app: WebApplication):
                     return self._error("下载地址无效。", 502)
                 req = urllib.request.Request(url, headers={"User-Agent": "OutfitLocal/1"})
                 try:
-                    response = urllib.request.urlopen(req, timeout=60)
+                    response = net.urlopen(req, timeout=60)
                 except urllib.error.HTTPError as exc:
                     response = exc
                 status = getattr(response, "status", 200)

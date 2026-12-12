@@ -187,7 +187,7 @@ app/imggen/manager.py   ImageGenManager：任务落盘 + queue.Queue + N 个守�
 供外部程序查询；金额口径来自 `app/billing.py`（与 `usage_for()` 同源）。
 JSON 仍是唯一真源，镜像可删可重建，见 [docs/production-data.md](docs/production-data.md)。
 
-## 4. 九条硬约束（改代码前必须知道）
+## 4. 十条硬约束（改代码前必须知道）
 
 1. **全站只有一把 API Key**：`server/config.json → wan.api_key`，所有账户共用。
    历史上做过“每账户一把 Key”，已在 v0.4.0 全部移除，别再引入。
@@ -214,6 +214,14 @@ JSON 仍是唯一真源，镜像可删可重建，见 [docs/production-data.md](
    在同一秒里建几十个 TLS 连接、被对端用 EOF/握手超时掐断（2026-11-16 事故：20 条挂 10 条）。
    提交失败只对建连阶段错误（握手超时 / 连接被拒 / DNS，见 `submit_definitely_not_sent`）自动重试
    2 次；`UNEXPECTED_EOF`、读超时、5xx 一律落 `unknown` 等人工核对，**别把它们加进安全重试白名单**。
+10. **国内云 API 必须直连，不走系统代理**：COS（`*.myqcloud.com`）、百炼
+   （`dashscope.aliyuncs.com`）、云端素材下载一律用 `app/net.py` 的 `net.urlopen()`，
+   **不要改回 `urllib.request.urlopen`**。CPython 的 urllib 会读 Windows 注册表
+   `HKCU\...\Internet Settings`，只要那台机器开着 Clash/mihomo 的系统代理，进程里所有请求都会
+   多绕一跳 `127.0.0.1:7897`；代理如果掐断隧道，客户端拿到的是裸
+   `[SSL: UNEXPECTED_EOF_WHILE_READING]`（2026-12-12 全站约 5% 任务因此失败：19 条启动失败 +
+   21 条提交未知）。境外服务（老张 API / Gemini）确实要代理，那些继续用默认 `urlopen`。
+   回归测试：`tests/test_net_noproxy.py`（含「默认 opener 确实走代理」的对照断言）。
 
 ## 5. 配置与数据放在哪
 
